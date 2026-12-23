@@ -1,4 +1,4 @@
-//! Same-user Linux daemon client. No SSH or credential access.
+//! Same-user daemon client. No SSH or credential access.
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, time::Duration};
@@ -7,7 +7,7 @@ use tunnelx_ipc::{self as ipc, Command};
 #[derive(Parser)]
 #[command(version, about = "Control a running TunnelX daemon")]
 struct Cli {
-    /// Daemon Unix socket in a private directory
+    /// Private Unix socket or Windows pipe name
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
     /// Print the versioned status snapshot as JSON
@@ -45,7 +45,7 @@ enum Tunnel {
     Start { id: String },
     /// Close active connections and release the listener
     Stop { id: String },
-    /// Stop then start with the daemon's startup configuration
+    /// Stop then start with the current configuration
     Restart { id: String },
 }
 

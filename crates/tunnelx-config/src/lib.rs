@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Strict version-one schema. Never forward TOML parser diagnostics containing input.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -58,18 +58,19 @@ pub struct Tunnel {
     pub max_retries: Option<u32>,
 }
 
-#[derive(Deserialize)]
+/// Versioned configuration exchanged with authorized desktop clients.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Document {
-    version: u32,
-    servers: BTreeMap<String, Profile>,
-    tunnels: BTreeMap<String, Rule>,
+pub struct Document {
+    pub version: u32,
+    pub servers: BTreeMap<String, Profile>,
+    pub tunnels: BTreeMap<String, Rule>,
 }
-#[derive(Deserialize)]
+/// Server settings containing references only.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Profile {
-    #[serde(rename = "name")]
-    _name: Option<String>,
+pub struct Profile {
+    name: Option<String>,
     host: String,
     port: Option<u16>,
     username: String,
@@ -82,17 +83,17 @@ struct Profile {
     connect_timeout_secs: Option<u64>,
     keepalive_interval_secs: Option<u64>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Method {
     Password,
     PublicKey,
 }
-#[derive(Deserialize)]
+/// A tunnel before validation and conversion to a typed forwarding mode.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Rule {
-    #[serde(rename = "name")]
-    _name: Option<String>,
+pub struct Rule {
+    name: Option<String>,
     server: String,
     #[serde(rename = "type")]
     mode: Mode,
@@ -103,7 +104,7 @@ struct Rule {
     auto_reconnect: Option<bool>,
     max_retries: Option<u32>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Mode {
     LocalTcp,
@@ -111,7 +112,7 @@ enum Mode {
     LocalSocks5,
     RemoteSocks5,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Listen {
     host: Option<IpAddr>,
@@ -128,6 +129,7 @@ fn valid_id(id: &str) -> bool {
 
 impl Profile {
     fn validate(self) -> Result<Server, Error> {
+        check_name(&self.name)?;
         let port = self.port.unwrap_or(22);
         let timeout = self.connect_timeout_secs.unwrap_or(15);
         let keepalive = self.keepalive_interval_secs.unwrap_or(30);
@@ -183,6 +185,7 @@ impl Profile {
 }
 impl Rule {
     fn validate(self) -> Result<Tunnel, Error> {
+        check_name(&self.name)?;
         let listen = SocketAddr::new(
             self.listen.host.unwrap_or(Ipv4Addr::LOCALHOST.into()),
             self.listen.port,
@@ -229,24 +232,31 @@ pub fn parse(text: &str) -> Result<Config, Error> {
     }
     let doc: Document = toml::from_str(text)
         .map_err(|_| Invalid("TOML syntax, unexpected field or missing value"))?;
-    if doc.version != 1 || doc.servers.len() > 128 || doc.tunnels.len() > 128 {
-        return Err(Invalid("version or entry count"));
-    }
-    let mut servers = BTreeMap::new();
-    for (id, profile) in doc.servers {
-        if !valid_id(&id) {
-            return Err(Invalid("server id"));
+    doc.validate()
+}
+impl Document {
+    /// Validate IPC edits using the same rules as startup.
+    pub fn validate(&self) -> Result<Config, Error> {
+        let doc = self.clone();
+        if doc.version != 1 || doc.servers.len() > 128 || doc.tunnels.len() > 128 {
+            return Err(Invalid("version or entry count"));
         }
-        servers.insert(id, profile.validate()?);
-    }
-    let mut tunnels = BTreeMap::new();
-    for (id, rule) in doc.tunnels {
-        if !valid_id(&id) || !servers.contains_key(&rule.server) {
-            return Err(Invalid("tunnel id or server reference"));
+        let mut servers = BTreeMap::new();
+        for (id, profile) in doc.servers {
+            if !valid_id(&id) {
+                return Err(Invalid("server id"));
+            }
+            servers.insert(id, profile.validate()?);
         }
-        tunnels.insert(id, rule.validate()?);
+        let mut tunnels = BTreeMap::new();
+        for (id, rule) in doc.tunnels {
+            if !valid_id(&id) || !servers.contains_key(&rule.server) {
+                return Err(Invalid("tunnel id or server reference"));
+            }
+            tunnels.insert(id, rule.validate()?);
+        }
+        Ok(Config { servers, tunnels })
     }
-    Ok(Config { servers, tunnels })
 }
 
 /// Load a bounded configuration file.
@@ -258,4 +268,23 @@ pub fn load(path: &Path) -> Result<Config, Error> {
         .read_to_string(&mut text)
         .map_err(|_| Error::Read)?;
     parse(&text)
+}
+
+fn check_name(name: &Option<String>) -> Result<(), Error> {
+    if name
+        .as_ref()
+        .is_some_and(|s| s.len() > 256 || s.contains(char::is_control))
+    {
+        return Err(Invalid("display name"));
+    }
+    Ok(())
+}
+mod desktop;
+pub use desktop::DesktopFile;
+
+impl Rule {
+    /// Whether the daemon accepts a manual start for this rule.
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
 }

@@ -1,8 +1,22 @@
 # TunnelX
 
-Linux x86_64 上的 SSH 隧道管理器。后台进程 `tunnelxd` 独占 SSH 会话和监听端口。命令行程序 `tunnelx` 通过同用户的 Unix socket 发出请求，关闭 CLI 不会断开隧道。运行时无需桌面环境、D-Bus 密钥环或系统 SSH 客户端。
+TunnelX 是 Rust 编写的 SSH 隧道管理器。`tunnelxd` 独占 SSH 会话和监听端口。CLI 与 Tauri 2 桌面应用共享本地 IPC，退出任一客户端都不会中断转发。产品运行时不需要系统 SSH 客户端。
 
-**交付范围**为 Phase 0 技术验证和 Linux Server MVP。当前用 TOML 管理配置，用 systemd 管理凭据和进程，用 CLI 管理运行状态。尚未实现在线编辑主机与隧道、交互式首次信任、事件订阅、桌面 GUI、托盘、跨平台安装和签名。
+## Phase 2 桌面版
+
+[桌面构建、凭据和用户登录启动指南](apps/desktop/README.md) 介绍了主机管理、四种隧道、状态日志、系统通知和托盘操作。Linux Server 构建仍然不依赖桌面或 D-Bus。桌面版本中，关闭窗口会隐藏到托盘，托盘可打开窗口、单独或批量启停隧道、退出界面。
+
+在已安装开发依赖的 Linux 桌面，从仓库根目录执行 `make desktop-build`，分别在两个终端运行以下命令。
+
+```sh
+target/debug/tunnelxd --desktop
+```
+
+```sh
+apps/desktop/src-tauri/target/debug/tunnelx-gui
+```
+
+当前使用严格预置主机指纹和定时快照。尚未提供交互式指纹探测、推送订阅、桌面签名安装包。Linux 虚拟桌面已验证原生托盘和退出界面后继续转发，其他桌面环境的实测范围见桌面指南。
 
 ## Linux Server 安装
 
@@ -119,7 +133,9 @@ sudo journalctl -u tunnelx -f
 
 使用 SIGINT 或 SIGTERM 停止 Daemon。默认 socket 为 `$XDG_RUNTIME_DIR/tunnelx/control.sock`，缺少 XDG 时使用 `/tmp/tunnelx-<uid>/control.sock`。两端可用 `--socket` 指定相同路径。父目录仅允许所属用户访问，socket 权限为 `0600`，双方检查对端 UID。
 
-IPC 使用 JSON-RPC 2.0，每个连接一问一答，消息以换行结尾，上限 64 KiB。请求使用整数 ID 和 `params.api_version=1`。支持 `status.snapshot`、`tunnel.start`、`tunnel.stop`、`tunnel.restart`、`tunnel.start_all`、`tunnel.stop_all`。单条操作另需 `params.id`。快照提供状态、最近错误码、重试次数和进入运行态的 Unix 时间。
+IPC 使用 JSON-RPC 2.0，每个连接一问一答，消息以换行结尾。请求和桌面响应上限为 4 MiB，普通状态响应仍限 64 KiB。请求使用整数 ID 和 `params.api_version=1`。支持 `status.snapshot`、`tunnel.start`、`tunnel.stop`、`tunnel.restart`、`tunnel.start_all`、`tunnel.stop_all`。单条操作另需 `params.id`。快照提供状态、最近错误码、重试次数和进入运行态的 Unix 时间。
+
+桌面客户端使用 `desktop.snapshot` 获取配置、版本、只读标志和最近 200 条脱敏事件。`config.replace` 额外需要 `params.revision` 和 `params.document`，仅限以 `--desktop` 启动的服务。配置文件上限为 1 MiB。服务拒绝覆盖过期版本或改变正在运行的主机、隧道。Windows 使用当前用户的 Named Pipe，Linux 和 macOS 使用 Unix socket。
 
 ## 从源码构建和测试
 

@@ -29,3 +29,19 @@ package:
 .PHONY: systemd-test
 systemd-test: package
 	tests/systemd/run.sh
+
+.PHONY: desktop-check desktop-build desktop-integration
+desktop-check: build
+	python3 tests/desktop_ipc.py
+	python3 tests/desktop_startup.py
+	cargo clippy --locked -p tunnelx-daemon --features desktop-keyring --all-targets -- -D warnings
+	cd apps/desktop && pnpm install --frozen-lockfile && pnpm lint && pnpm build && pnpm test
+	cd apps/desktop/src-tauri && cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
+
+desktop-build:
+	cargo build --locked --workspace --features tunnelx-daemon/desktop-keyring
+	cd apps/desktop && pnpm install --frozen-lockfile && pnpm tauri build --debug --no-bundle
+
+desktop-integration: desktop-build
+	docker build -t tunnelx-test-sshd tests/openssh
+	TUNNELX_GUI_TEST="$(CURDIR)/apps/desktop/src-tauri/target/debug/tunnelx-gui" xvfb-run -a -s "-screen 0 1320x880x24" python3 tests/openssh/run.py

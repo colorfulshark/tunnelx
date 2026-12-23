@@ -1,13 +1,11 @@
 #![forbid(unsafe_code)]
-//! Read-only Linux credential store with no implicit fallback.
-use rustix::fs::{Mode, OFlags, StatVfsMountFlags, fstatvfs, open, openat};
-use std::{
-    fs::File,
-    io::Read,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-};
+//! Credential selection is explicit. Never retry another store on a read failure.
+use std::path::PathBuf;
 use zeroize::Zeroizing;
+#[cfg(unix)]
+mod files;
+#[cfg(unix)]
+pub use files::private_key;
 
 /// Public error codes contain neither the credential path nor its content.
 #[derive(Debug, thiserror::Error)]
@@ -19,90 +17,71 @@ pub enum Error {
     #[error("SECRET_INVALID")]
     Invalid,
 }
-fn map_error(err: rustix::io::Errno) -> Error {
-    if err == rustix::io::Errno::NOENT {
-        Error::Missing
-    } else {
-        Error::Denied
-    }
-}
-#[derive(Clone, Copy)]
-enum Backend {
-    Private,
-    Systemd,
-}
 
-fn check(file: &File, is_dir: bool, backend: Backend) -> Result<(), Error> {
-    let meta = file.metadata().map_err(|_| Error::Denied)?;
-    if (is_dir && !meta.is_dir()) || (!is_dir && !meta.is_file()) {
+/// Read a local regular file with the logged-in user's permissions.
+#[cfg(windows)]
+pub fn private_key(path: &std::path::Path) -> Result<Zeroizing<String>, Error> {
+    use std::{
+        io::Read,
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+        path::{Component, Prefix},
+    };
+    if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+        || !path.is_absolute()
+    {
         return Err(Error::Denied);
     }
-    if meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0 {
-        return Ok(());
+    const OPEN_REPARSE_POINT: u32 = 0x00200000;
+    const REPARSE_POINT: u32 = 0x400;
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::Missing
+            } else {
+                Error::Denied
+            }
+        })?;
+    let meta = file.metadata().map_err(|_| Error::Denied)?;
+    if !meta.is_file() || meta.file_attributes() & REPARSE_POINT != 0 {
+        return Err(Error::Denied);
     }
-    // PID 1 can retain root ownership and grant the unit UID read access
-    // through an ACL. Its mask appears in the group bits. Accept this only
-    // on the read-only credentials mount, never for explicit files or keys.
-    let allowed = if is_dir { 0o550 } else { 0o440 };
-    if matches!(backend, Backend::Systemd)
-        && meta.uid() == 0
-        && meta.gid() == 0
-        && meta.mode() & 0o777 == allowed
-        && fstatvfs(file)
-            .map_err(|_| Error::Denied)?
-            .f_flag
-            .contains(StatVfsMountFlags::RDONLY)
-    {
-        return Ok(());
-    }
-    Err(Error::Denied)
-}
-fn read(file: File, limit: u64, backend: Backend) -> Result<Zeroizing<String>, Error> {
-    check(&file, false, backend)?;
     let mut text = Zeroizing::new(String::new());
-    file.take(limit + 1)
+    file.take(1048577)
         .read_to_string(&mut text)
         .map_err(|_| Error::Invalid)?;
-    if text.is_empty() || text.len() as u64 > limit {
+    if text.is_empty() || text.len() > 1048576 {
         return Err(Error::Invalid);
     }
     Ok(text)
 }
-const FLAGS: OFlags = OFlags::RDONLY
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC)
-    .union(OFlags::NONBLOCK);
 
-/// Read an owner-only regular file through the same descriptor used for validation.
-pub fn private_key(path: &Path) -> Result<Zeroizing<String>, Error> {
-    read(
-        open(path, FLAGS, Mode::empty()).map_err(map_error)?.into(),
-        1024 * 1024,
-        Backend::Private,
-    )
-}
-
-/// Systemd credentials by default or one explicitly selected directory.
+/// Immutable backend choice shared between tunnel workers.
 #[derive(Clone)]
 pub struct Store {
-    root: Option<PathBuf>,
-    backend: Backend,
+    #[cfg(unix)]
+    files: Option<files::Files>,
 }
 impl Store {
-    /// Select the backend once at startup.
+    /// Server credentials (or an explicitly selected Unix directory).
     pub fn new(explicit: Option<PathBuf>) -> Self {
-        match explicit {
-            Some(root) => Self {
-                root: Some(root),
-                backend: Backend::Private,
-            },
-            None => Self {
-                root: std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from),
-                backend: Backend::Systemd,
-            },
+        #[cfg(windows)]
+        let _ = explicit;
+        Self {
+            #[cfg(unix)]
+            files: Some(files::Files::new(explicit)),
         }
     }
-    /// Read one line. Preserve intentional spaces, removing a single line ending.
+    /// Desktop credentials always come from the native password manager.
+    pub fn desktop() -> Self {
+        Self {
+            #[cfg(unix)]
+            files: None,
+        }
+    }
+    /// Resolve one reference without propagating secret-bearing diagnostics.
     pub fn get(&self, reference: &str) -> Result<Zeroizing<String>, Error> {
         if !(1..=64).contains(&reference.len())
             || reference.starts_with('.')
@@ -112,27 +91,26 @@ impl Store {
         {
             return Err(Error::Denied);
         }
-        let root = self.root.as_ref().ok_or(Error::Missing)?;
-        let dir: File = open(root, FLAGS | OFlags::DIRECTORY, Mode::empty())
-            .map_err(map_error)?
-            .into();
-        check(&dir, true, self.backend)?;
-        let mut value = read(
-            openat(&dir, reference, FLAGS, Mode::empty())
-                .map_err(map_error)?
-                .into(),
-            4096,
-            self.backend,
-        )?;
-        if value.ends_with('\n') {
-            value.pop();
-            if value.ends_with('\r') {
-                value.pop();
+        #[cfg(unix)]
+        if let Some(files) = &self.files {
+            return files.get(reference);
+        }
+        #[cfg(any(feature = "desktop-keyring", windows, target_os = "macos"))]
+        {
+            let value = Zeroizing::new(
+                keyring::Entry::new("dev.tunnelx.desktop", reference)
+                    .and_then(|e| e.get_password())
+                    .map_err(|error| match error {
+                        keyring::Error::NoEntry => Error::Missing,
+                        _ => Error::Denied,
+                    })?,
+            );
+            if value.is_empty() || value.len() > 4096 || value.contains(['\0', '\r', '\n']) {
+                return Err(Error::Invalid);
             }
+            Ok(value)
         }
-        if value.is_empty() || value.contains(['\r', '\n', '\0']) {
-            return Err(Error::Invalid);
-        }
-        Ok(value)
+        #[cfg(not(any(feature = "desktop-keyring", windows, target_os = "macos")))]
+        Err(Error::Missing)
     }
 }

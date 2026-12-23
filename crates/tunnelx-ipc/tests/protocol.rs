@@ -29,6 +29,7 @@ async fn frame_requires_newline_and_is_bounded() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn refuses_live_or_insecure_socket_and_recovers_stale_socket() {
     use std::{
         fs,
@@ -53,4 +54,25 @@ async fn refuses_live_or_insecure_socket_and_recovers_stale_socket() {
     drop(server);
     assert!(!path.exists());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn same_user_pipe_exchanges_and_excludes_other_instances() {
+    use tunnelx_ipc::{Server, Snapshot, call, read_request, respond};
+    let name = std::path::PathBuf::from(format!("integration-{}", std::process::id()));
+    let mut server = Server::bind(name.clone()).unwrap();
+    assert!(Server::bind(name.clone()).is_err());
+    for _ in 0..2 {
+        let (result, ()) = tokio::join!(call(&name, Command::Status), async {
+            let mut stream = server.accept().await.unwrap();
+            let (id, command) = decode(&read_request(&mut stream).await.unwrap()).unwrap();
+            assert_eq!(command, Command::Status);
+            respond(&mut stream, Ok((id, Ok(Snapshot::new(vec![])))))
+                .await
+                .unwrap();
+        });
+        assert!(result.unwrap().tunnels.is_empty());
+    }
+    assert!(Server::bind("../invalid".into()).is_err());
 }

@@ -1,0 +1,12 @@
+[Unit]
+Description=TunnelX per-user tunnel daemon
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/tunnelxd --desktop
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+
+[Install]
+WantedBy=default.target

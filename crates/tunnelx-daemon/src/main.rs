@@ -1,16 +1,14 @@
-//! Linux daemon prototype. A single manager serializes lifecycle operations.
+//! TunnelX daemon. A single manager serializes lifecycle operations.
 #![forbid(unsafe_code)]
 use clap::Parser;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    net::UnixStream,
-    signal::unix::{SignalKind, signal},
     sync::{Semaphore, watch},
     task::JoinHandle,
     time::{sleep, timeout},
@@ -26,15 +24,18 @@ use tunnelx_ssh::{Connection, Credentials, Error as SshError};
 mod tests;
 
 #[derive(Parser)]
-#[command(version, about = "Manage SSH tunnels in the foreground (Linux)")]
+#[command(version, about = "Manage SSH tunnels in the foreground")]
 struct Options {
     /// Startup configuration
-    #[arg(long, default_value = "/etc/tunnelx/config.toml")]
-    config: PathBuf,
-    /// Unix socket inside a private directory
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Enable local configuration edits and use a private per-user config by default
+    #[arg(long)]
+    desktop: bool,
+    /// Private Unix socket or Windows pipe name
     #[arg(long)]
     socket: Option<PathBuf>,
-    /// Explicitly use owner-only files instead of systemd credentials
+    /// Unix only: use owner-only files instead of systemd credentials or the desktop keyring
     #[arg(long)]
     credentials_dir: Option<PathBuf>,
 }
@@ -67,6 +68,7 @@ struct Worker {
     store: Store,
     global: Arc<Semaphore>,
     status: watch::Sender<Status>,
+    history: History,
 }
 impl Worker {
     fn transition(&self, state: State, retries: u32, error: Option<String>) {
@@ -84,6 +86,20 @@ impl Worker {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs()
+            });
+            let mut events = self.history.lock().unwrap_or_else(|p| p.into_inner());
+            if events.len() == 200 {
+                events.pop_front();
+            }
+            events.push_back(ipc::Event {
+                time: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+                id: current.id.clone(),
+                state,
+                error: error.clone(),
+                retries,
             });
             current.state = state;
             current.error = error;
@@ -120,7 +136,21 @@ impl Worker {
     async fn run(self) {
         let mut retries = 0;
         loop {
-            let auth = match credentials(&self.store, &self.server.auth) {
+            // A locked desktop keychain can block. Limit simultaneous reads
+            // even if a tunnel is stopped while the OS prompt is open.
+            static READS: Semaphore = Semaphore::const_new(4);
+            let Ok(permit) = READS.acquire().await else {
+                return;
+            };
+            let store = self.store.clone();
+            let method = self.server.auth.clone();
+            let auth = match tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                credentials(&store, &method)
+            })
+            .await
+            .unwrap_or(Err(secret::Error::Denied))
+            {
                 Ok(auth) => auth,
                 Err(err) => {
                     self.transition(State::Failed, retries, Some(err.to_string()));
@@ -182,19 +212,38 @@ impl Entry {
     }
 }
 
-struct Manager(BTreeMap<String, Entry>);
+type History = Arc<Mutex<VecDeque<ipc::Event>>>;
+
+struct Manager {
+    entries: BTreeMap<String, Entry>,
+    history: History,
+    global: Arc<Semaphore>,
+    store: Store,
+}
 impl Manager {
     fn new(config: Config, store: Store) -> Result<Self, &'static str> {
-        let global = Arc::new(Semaphore::new(256));
-        let mut entries = BTreeMap::new();
+        let mut manager = Self {
+            entries: BTreeMap::new(),
+            history: History::default(),
+            global: Arc::new(Semaphore::new(256)),
+            store,
+        };
+        manager.populate(config, true)?;
+        Ok(manager)
+    }
+
+    fn populate(&mut self, config: Config, startup: bool) -> Result<(), &'static str> {
         for (id, tunnel) in config.tunnels {
+            if self.entries.contains_key(&id) {
+                continue;
+            }
             let server = config
                 .servers
                 .get(&tunnel.server)
                 .ok_or("Unknown server")?
                 .clone();
             if !tunnel.kind.listen().ip().is_loopback() {
-                tracing::warn!(tunnel_id=%id,"non-loopback TCP listener configured")
+                tracing::warn!(tunnel_id=%id,"non-loopback TCP listener configured");
             }
             let (status, _) = watch::channel(Status {
                 id: id.clone(),
@@ -206,34 +255,77 @@ impl Manager {
             let worker = Worker {
                 server,
                 tunnel,
-                store: store.clone(),
-                global: global.clone(),
+                store: self.store.clone(),
+                global: self.global.clone(),
                 status,
+                history: self.history.clone(),
             };
             let mut entry = Entry { worker, task: None };
-            if entry.worker.tunnel.enabled && entry.worker.tunnel.auto_start {
+            if startup && entry.worker.tunnel.enabled && entry.worker.tunnel.auto_start {
                 entry.start()?
             }
-            entries.insert(id, entry);
+            self.entries.insert(id, entry);
         }
-        Ok(Self(entries))
+        Ok(())
+    }
+
+    /// Commit before swapping entries. Never tear down an unrelated session.
+    fn replace(
+        &mut self,
+        file: &mut tunnelx_config::DesktopFile,
+        edit: ipc::Edit,
+    ) -> Result<(), &'static str> {
+        if !file.editable() {
+            return Err("CONFIG_READ_ONLY");
+        }
+        if file.revision() != edit.revision {
+            return Err("CONFIG_CONFLICT");
+        }
+        let config = edit.document.validate().map_err(|_| "CONFIG_INVALID")?;
+        let old = file.document();
+        let mut changed = Vec::new();
+        for (id, entry) in &self.entries {
+            let server = &entry.worker.tunnel.server;
+            if old.tunnels.get(id) != edit.document.tunnels.get(id)
+                || old.servers.get(server) != edit.document.servers.get(server)
+            {
+                if entry.task.as_ref().is_some_and(|task| !task.is_finished()) {
+                    return Err("TUNNEL_ACTIVE");
+                }
+                changed.push(id.clone());
+            }
+        }
+        file.save(&edit.revision, edit.document)
+            .map_err(|e| match e {
+                tunnelx_config::Error::Invalid("configuration changed") => "CONFIG_CONFLICT",
+                _ => "CONFIG_WRITE_FAILED",
+            })?;
+        for id in changed {
+            self.entries.remove(&id);
+        }
+        self.populate(config, false)
     }
 
     async fn apply(&mut self, command: Command) -> Result<Vec<Status>, &'static str> {
         match command {
-            Command::Status => {}
+            Command::Status | Command::Desktop => {}
+            Command::Replace(_) => return Err("Invalid command"),
             Command::StartAll => {
-                for entry in self.0.values_mut().filter(|e| e.worker.tunnel.enabled) {
+                for entry in self
+                    .entries
+                    .values_mut()
+                    .filter(|e| e.worker.tunnel.enabled)
+                {
                     entry.start()?
                 }
             }
             Command::StopAll => {
-                for entry in self.0.values_mut() {
+                for entry in self.entries.values_mut() {
                     entry.stop().await
                 }
             }
             Command::Start(ref id) | Command::Stop(ref id) | Command::Restart(ref id) => {
-                let entry = self.0.get_mut(id).ok_or("Unknown tunnel")?;
+                let entry = self.entries.get_mut(id).ok_or("Unknown tunnel")?;
                 if !matches!(command, Command::Start(_)) {
                     entry.stop().await
                 }
@@ -243,17 +335,52 @@ impl Manager {
             }
         }
         Ok(self
-            .0
+            .entries
             .values()
             .map(|e| e.worker.status.borrow().clone())
             .collect())
     }
 
-    async fn handle(&mut self, mut stream: UnixStream) -> io::Result<()> {
+    async fn dispatch(
+        &mut self,
+        file: &mut tunnelx_config::DesktopFile,
+        command: Command,
+    ) -> Result<ipc::Snapshot, &'static str> {
+        let include = matches!(command, Command::Desktop | Command::Replace(_));
+        let command = if let Command::Replace(edit) = command {
+            self.replace(file, *edit)?;
+            Command::Status
+        } else {
+            command
+        };
+        let mut snapshot = ipc::Snapshot::new(self.apply(command).await?);
+        if include {
+            snapshot.desktop = Some(ipc::Desktop {
+                document: file.document().clone(),
+                editable: file.editable(),
+                revision: file.revision(),
+                path: file.path().display().to_string(),
+                events: self
+                    .history
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .cloned()
+                    .collect(),
+            });
+        }
+        Ok(snapshot)
+    }
+
+    async fn handle(
+        &mut self,
+        mut stream: ipc::Stream,
+        file: &mut tunnelx_config::DesktopFile,
+    ) -> io::Result<()> {
         let limit = Duration::from_secs(2);
-        let bytes = timeout(limit, ipc::read_frame(&mut stream)).await??;
+        let bytes = timeout(limit, ipc::read_request(&mut stream)).await??;
         let response = match ipc::decode(&bytes) {
-            Ok((id, command)) => Ok((id, self.apply(command).await)),
+            Ok((id, command)) => Ok((id, self.dispatch(file, command).await)),
             Err(error) => Err(error),
         };
         timeout(limit, ipc::respond(&mut stream, response)).await?
@@ -267,24 +394,73 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_ansi(false)
         .with_writer(io::stderr)
         .init();
-    let config = tunnelx_config::load(&options.config).map_err(io::Error::other)?;
-    let server = ipc::Server::bind(ipc::socket_path(options.socket))?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut manager = Manager::new(config, Store::new(options.credentials_dir))?;
+    let path = match options.config {
+        Some(path) => std::path::absolute(path)?,
+        None if options.desktop => desktop_path()?,
+        None => PathBuf::from("/etc/tunnelx/config.toml"),
+    };
+    let mut file =
+        tunnelx_config::DesktopFile::open(path, options.desktop).map_err(io::Error::other)?;
+    let config = file.document().validate().map_err(io::Error::other)?;
+    let mut server = ipc::Server::bind(ipc::socket_path(options.socket))?;
+    #[cfg(unix)]
+    let shutdown = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        async move {
+            tokio::select! {_=terminate.recv()=>{},_=interrupt.recv()=>{}}
+            Ok::<_, io::Error>(())
+        }
+    };
+    #[cfg(windows)]
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
+    #[cfg(windows)]
+    if options.credentials_dir.is_some() {
+        return Err("credentials-dir is only supported on Unix".into());
+    }
+    let store = if options.desktop && options.credentials_dir.is_none() {
+        Store::desktop()
+    } else {
+        Store::new(options.credentials_dir)
+    };
+    let mut manager = Manager::new(config, store)?;
     loop {
         tokio::select! {
-            _=terminate.recv()=>break,
-            _=interrupt.recv()=>break,
-            stream=server.accept()=>match stream{
-                Ok(stream)=>if manager.handle(stream).await.is_err(){tracing::warn!("invalid or incomplete IPC exchange")},
-                Err(err) if err.kind()==io::ErrorKind::PermissionDenied=>tracing::warn!("IPC authorization denied"),
-                Err(err)=>return Err(err.into()),
+            result = &mut shutdown => {
+                result?;
+                break;
+            },
+            stream = server.accept() => match stream {
+                Ok(stream) => if manager.handle(stream, &mut file).await.is_err() {
+                    tracing::warn!("invalid or incomplete IPC exchange")
+                },
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                    tracing::warn!("IPC authorization denied")
+                }
+                Err(err) => return Err(err.into()),
             }
         }
     }
-    for entry in manager.0.values_mut() {
+    for entry in manager.entries.values_mut() {
         entry.stop().await
     }
     Ok(())
+}
+
+fn desktop_path() -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
+    #[cfg(target_os = "macos")]
+    let base =
+        std::env::var_os("HOME").map(|p| PathBuf::from(p).join("Library/Application Support"));
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    Ok(base
+        .ok_or(io::ErrorKind::NotFound)?
+        .join("tunnelx/config.toml"))
 }

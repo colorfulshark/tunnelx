@@ -40,7 +40,11 @@ def test(root, cid):
     for name, secret in (("plain", ""), ("encrypted", phrase), ("other", "")):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-f", root / name],
                        input=f"{secret}\n{secret}\n".encode(), stderr=subprocess.PIPE,
+                       env=dict(os.environ, SSH_ASKPASS_REQUIRE="never"),
                        start_new_session=True, check=True, timeout=15)
+        if name == "encrypted":
+            assert subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", root / name],
+                                  capture_output=True, timeout=5).returncode != 0
         if name != "other":
             keys += (root / (name + ".pub")).read_bytes()
     remote("tee", "/etc/ssh/test_keys", data=keys)
@@ -133,6 +137,12 @@ auto_start={str(auto).lower()}
             assert control.stat().st_mode & 0o777 == 0o600
             assert subprocess.run(cmd, capture_output=True, timeout=4).returncode != 0
             wait("local", "Running")
+            if os.environ.get("TUNNELX_GUI_TEST"):
+                subprocess.run(["dbus-run-session", "--", "python3", "tests/tray.py"],
+                               env=dict(os.environ, TUNNELX_SOCKET=str(control)), check=True, timeout=65)
+                wait("local", "Running")
+                probe(tcp)
+                print("PASS native tray, hide, stop/start, restore and GUI exit with live SSH", flush=True)
             for tunnel in ("remote", "socks", "reverse"):
                 cli("tunnel", "start", tunnel)
                 wait(tunnel, "Running")

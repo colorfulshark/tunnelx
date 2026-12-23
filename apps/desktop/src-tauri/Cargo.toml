@@ -1,0 +1,23 @@
+[package]
+name = "tunnelx-gui"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.89"
+
+[build-dependencies]
+tauri-build = { version = "=2.6.3", features = [] }
+
+[dependencies]
+tauri = { version = "=2.11.6", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "=2.4.0"
+tauri-plugin-single-instance = "=2.4.5"
+tokio = { version = "1", features = ["sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+tunnelx-ipc = { path = "../../../crates/tunnelx-ipc" }
+tunnelx-core = { path = "../../../crates/tunnelx-core" }
+
+[profile.dev]
+debug = 0
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

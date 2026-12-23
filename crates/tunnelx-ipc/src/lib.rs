@@ -1,16 +1,16 @@
-#![forbid(unsafe_code)]
-//! JSON-RPC 2.0 over a same-user Unix socket. One NDJSON exchange per connection.
+#![deny(unsafe_code)]
+//! Same-user JSON-RPC 2.0. One NDJSON exchange per connection.
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::{self, File},
-    io,
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
-};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
-};
+use std::{io, path::Path};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod transport;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod transport;
+pub use transport::{Server, Stream, socket_path};
+use tunnelx_config::Document;
 use tunnelx_core::State;
 
 const VERSION: u32 = 1;
@@ -27,8 +27,11 @@ pub struct Status {
 }
 
 /// Shared command vocabulary.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "action", content = "value", rename_all = "snake_case")]
 pub enum Command {
+    Desktop,
+    Replace(Box<Edit>),
     Status,
     Start(String),
     Stop(String),
@@ -50,13 +53,57 @@ struct Params {
     api_version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document: Option<Document>,
+}
+
+/// A versioned proposal. The daemon owns validation and persistence.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub revision: String,
+    pub document: Document,
+}
+
+/// Sanitized, bounded state history for desktop logs and notifications.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Event {
+    pub time: u64,
+    pub id: String,
+    pub state: State,
+    pub error: Option<String>,
+    pub retries: u32,
+}
+
+/// Optional metadata, requested explicitly so CLI status remains compatible.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Desktop {
+    pub document: Document,
+    pub revision: String,
+    pub editable: bool,
+    pub path: String,
+    pub events: Vec<Event>,
 }
 
 /// Versioned state snapshot.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Snapshot {
     pub api_version: u32,
     pub tunnels: Vec<Status>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<Desktop>,
+}
+impl Snapshot {
+    /// Construct a status-only response.
+    pub fn new(tunnels: Vec<Status>) -> Self {
+        Self {
+            api_version: VERSION,
+            tunnels,
+            desktop: None,
+        }
+    }
 }
 /// Successful RPC response.
 #[derive(Serialize, Deserialize)]
@@ -117,7 +164,22 @@ pub fn decode(bytes: &[u8]) -> Result<(u64, Command), Failure> {
     {
         return Err(failure(id, -32602, "Invalid params"));
     }
-    let command = match (request.method.as_str(), request.params.id) {
+    let method = request.method.as_str();
+    if method != "config.replace"
+        && (request.params.revision.is_some() || request.params.document.is_some())
+    {
+        return Err(failure(id, -32602, "Invalid params"));
+    }
+    let command = match (method, request.params.id) {
+        ("desktop.snapshot", None) => Command::Desktop,
+        ("config.replace", None) => {
+            let (Some(revision), Some(document)) =
+                (request.params.revision, request.params.document)
+            else {
+                return Err(failure(id, -32602, "Invalid params"));
+            };
+            Command::Replace(Box::new(Edit { revision, document }))
+        }
         ("tunnel.start_all", None) => Command::StartAll,
         ("tunnel.stop_all", None) => Command::StopAll,
         ("status.snapshot", None) => Command::Status,
@@ -125,8 +187,8 @@ pub fn decode(bytes: &[u8]) -> Result<(u64, Command), Failure> {
         ("tunnel.stop", Some(t)) => Command::Stop(t),
         ("tunnel.restart", Some(t)) => Command::Restart(t),
         (
-            "status.snapshot" | "tunnel.start_all" | "tunnel.stop_all" | "tunnel.start"
-            | "tunnel.stop" | "tunnel.restart",
+            "desktop.snapshot" | "config.replace" | "status.snapshot" | "tunnel.start_all"
+            | "tunnel.stop_all" | "tunnel.start" | "tunnel.stop" | "tunnel.restart",
             _,
         ) => {
             return Err(failure(id, -32602, "Invalid params"));
@@ -138,8 +200,15 @@ pub fn decode(bytes: &[u8]) -> Result<(u64, Command), Failure> {
 
 /// Bound memory even if a peer omits the delimiter.
 pub async fn read_frame(reader: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
+    read_bounded(reader, LIMIT).await
+}
+/// Desktop documents may exceed the legacy 64 KiB status frame.
+pub async fn read_request(reader: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
+    read_bounded(reader, 4 * 1024 * 1024).await
+}
+async fn read_bounded(reader: impl AsyncRead + Unpin, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    BufReader::new(reader.take(LIMIT))
+    BufReader::new(reader.take(limit))
         .read_until(b'\n', &mut bytes)
         .await?;
     if bytes.last() != Some(&b'\n') {
@@ -147,10 +216,10 @@ pub async fn read_frame(reader: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-async fn send(stream: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
+async fn send(stream: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(value)?;
     bytes.push(b'\n');
-    if bytes.len() as u64 > LIMIT {
+    if bytes.len() > 4 * 1024 * 1024 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     stream.write_all(&bytes).await
@@ -158,17 +227,14 @@ async fn send(stream: &mut UnixStream, value: &impl Serialize) -> io::Result<()>
 
 /// Send either a dispatch error or the current state.
 pub async fn respond(
-    stream: &mut UnixStream,
-    request: Result<(u64, Result<Vec<Status>, &str>), Failure>,
+    stream: &mut (impl AsyncWrite + Unpin),
+    request: Result<(u64, Result<Snapshot, &str>), Failure>,
 ) -> io::Result<()> {
     let response = match request {
-        Ok((id, Ok(tunnels))) => Response::Success(Success {
+        Ok((id, Ok(result))) => Response::Success(Success {
             jsonrpc: "2.0".into(),
             id,
-            result: Snapshot {
-                api_version: VERSION,
-                tunnels,
-            },
+            result,
         }),
         Ok((id, Err(message))) => Response::Failure(failure(Some(id), -32000, message)),
         Err(error) => Response::Failure(error),
@@ -176,99 +242,19 @@ pub async fn respond(
     send(stream, &response).await
 }
 
-fn uid() -> u32 {
-    rustix::process::geteuid().as_raw()
-}
-fn authorize(stream: &UnixStream) -> io::Result<()> {
-    if stream.peer_cred()?.uid() != uid() {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
-}
-/// Choose a private runtime directory, also on headless systems without XDG.
-pub fn socket_path(path: Option<PathBuf>) -> PathBuf {
-    path.unwrap_or_else(|| {
-        std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .map(|base| base.join("tunnelx"))
-            .unwrap_or_else(|| PathBuf::from(format!("/tmp/tunnelx-{}", uid())))
-            .join("control.sock")
-    })
-}
-fn check_path(path: &Path, create: bool) -> io::Result<()> {
-    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    if create && !dir.exists() {
-        fs::DirBuilder::new().mode(0o700).create(dir)?
-    }
-    let meta = dir.symlink_metadata()?;
-    if !meta.is_dir() || meta.uid() != uid() || meta.mode() & 0o077 != 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    if !create || path.symlink_metadata().is_ok() {
-        let meta = path.symlink_metadata()?;
-        if !meta.file_type().is_socket() || meta.uid() != uid() || meta.mode() & 0o077 != 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-    }
-    Ok(())
-}
-
-/// Hold an exclusive lock across stale-socket cleanup, bind, and shutdown.
-pub struct Server {
-    listener: UnixListener,
-    path: PathBuf,
-    _lock: File,
-}
-impl Server {
-    /// Refuse insecure directories and concurrent daemon instances.
-    pub fn bind(path: PathBuf) -> io::Result<Self> {
-        check_path(&path, true)?;
-        let mut name = path.as_os_str().to_owned();
-        name.push(".lock");
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(name)?;
-        lock.try_lock()?;
-        if path.exists() {
-            // A different same-user service need not participate in our lock.
-            match std::os::unix::net::UnixStream::connect(&path) {
-                Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
-                Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
-                    fs::remove_file(&path)?
-                }
-                Err(err) => return Err(err),
-            }
-        }
-        let listener = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        Ok(Self {
-            listener,
-            path,
-            _lock: lock,
-        })
-    }
-    /// Check the kernel-reported UID before processing request bytes.
-    pub async fn accept(&self) -> io::Result<UnixStream> {
-        let (stream, _) = self.listener.accept().await?;
-        authorize(&stream)?;
-        Ok(stream)
-    }
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-/// Perform one version-checked exchange, authenticating the server UID.
+/// Perform one version-checked exchange, checking the server identity.
 pub async fn call(path: &Path, command: Command) -> io::Result<Snapshot> {
-    check_path(path, false)?;
-    let mut stream = UnixStream::connect(path).await?;
-    authorize(&stream)?;
+    let desktop = matches!(&command, Command::Desktop | Command::Replace(_));
+    let mut stream = transport::connect(path).await?;
+    let mut revision = None;
+    let mut document = None;
     let (method, id) = match command {
+        Command::Desktop => ("desktop.snapshot", None),
+        Command::Replace(edit) => {
+            revision = Some(edit.revision);
+            document = Some(edit.document);
+            ("config.replace", None)
+        }
         Command::Status => ("status.snapshot", None),
         Command::StartAll => ("tunnel.start_all", None),
         Command::StopAll => ("tunnel.stop_all", None),
@@ -285,11 +271,18 @@ pub async fn call(path: &Path, command: Command) -> io::Result<Snapshot> {
             params: Params {
                 api_version: VERSION,
                 id,
+                revision,
+                document,
             },
         },
     )
     .await?;
-    match serde_json::from_slice(&read_frame(&mut stream).await?)? {
+    let response = if desktop {
+        read_request(&mut stream).await?
+    } else {
+        read_frame(&mut stream).await?
+    };
+    match serde_json::from_slice(&response)? {
         Response::Failure(f) if f.jsonrpc == "2.0" && f.id == Some(1) => {
             Err(io::Error::other(f.error.message))
         }
