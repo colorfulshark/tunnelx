@@ -1,0 +1,25 @@
+[Unit]
+Description=TunnelX SSH tunnel manager
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tunnelx
+Group=tunnelx
+ExecStart=/usr/local/bin/tunnelxd --config /etc/tunnelx/config.toml --socket /run/tunnelx/control.sock
+Restart=on-failure
+RestartSec=5
+StateDirectory=tunnelx
+StateDirectoryMode=0700
+RuntimeDirectory=tunnelx
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

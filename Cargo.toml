@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["io-util", "net", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+rustix = { version = "1", features = ["process", "fs"] }
+zeroize = "1"
+tunnelx-core = { path = "crates/tunnelx-core" }
+tunnelx-ssh = { path = "crates/tunnelx-ssh" }
+tunnelx-socks5 = { path = "crates/tunnelx-socks5" }
+tunnelx-forward = { path = "crates/tunnelx-forward" }
+tunnelx-ipc = { path = "crates/tunnelx-ipc" }
+tunnelx-config = { path = "crates/tunnelx-config" }
+tunnelx-secret = { path = "crates/tunnelx-secret" }

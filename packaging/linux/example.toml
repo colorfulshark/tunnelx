@@ -1,0 +1,37 @@
+version = 1
+
+[servers.prod]
+host = "ssh.example.org"
+port = 22
+username = "tunnel-user"
+auth = "password"
+password_secret_ref = "prod.password"
+# 从可信渠道核对服务器 Ed25519 主机密钥后，再取消下一行注释并填写完整指纹。
+# host_key_sha256 = "SHA256:..."
+known_hosts_policy = "strict"
+connect_timeout_secs = 15
+keepalive_interval_secs = 30
+
+[tunnels.db]
+server = "prod"
+type = "local_tcp"
+listen = { port = 15432 }
+destination = { host = "127.0.0.1", port = 5432 }
+auto_start = false
+auto_reconnect = true
+
+[tunnels.web]
+server = "prod"
+type = "remote_tcp"
+listen = { host = "127.0.0.1", port = 18080 }
+destination = { host = "localhost", port = 8080 }
+
+[tunnels.proxy]
+server = "prod"
+type = "local_socks5"
+listen = { host = "::1", port = 1080 }
+
+[tunnels.reverse]
+server = "prod"
+type = "remote_socks5"
+listen = { host = "127.0.0.1", port = 1081 }

@@ -1,0 +1,13 @@
+[package]
+name = "tunnelx-forward"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tokio.workspace = true
+tunnelx-core.workspace = true
+tunnelx-ssh.workspace = true
+tunnelx-socks5.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

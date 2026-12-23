@@ -1,0 +1,16 @@
+[package]
+name = "tunnelx-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "tunnelx"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+tunnelx-ipc.workspace = true
+tunnelx-config.workspace = true

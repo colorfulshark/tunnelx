@@ -1,0 +1,10 @@
+[Unit]
+Description=TunnelX disposable VM smoke test
+After=multi-user.target
+Wants=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/tunnelx/smoke.sh
+StandardOutput=journal+console
+StandardError=journal+console
