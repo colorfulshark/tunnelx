@@ -1,0 +1,186 @@
+name: Release packages
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: github.event_name == 'push'
+        run: python3 packaging/release/artifacts.py version --tag "$GITHUB_REF_NAME"
+      - run: make release-check
+      - run: make check
+      - run: make integration
+
+  native:
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+          - os: windows-2025
+            platform: windows-x86_64
+          - os: macos-15-intel
+            platform: macos-x86_64
+          - os: macos-15
+            platform: macos-aarch64
+    runs-on: ${{ matrix.os }}
+    environment: ${{ github.event_name == 'push' && 'release-signing' || 'unsigned-build' }}
+    timeout-minutes: 90
+    env:
+      SIGN_RELEASE: ${{ github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: 'python -m pip install --only-binary=:all: -r tests/release/requirements.txt'
+      - run: npm install --global pnpm@12.8.1
+      - run: rustup default stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev rpm cpio squashfs-tools binutils qemu-system-x86 acl xvfb xauth openbox xdotool python3-dbus python3-gi dbus-daemon fonts-noto-cjk
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm nsis -y --no-progress
+          "C:\Program Files\NASM" >> $env:GITHUB_PATH
+      - run: cargo test --workspace --locked --features tunnelx-daemon/desktop-keyring
+      - working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm typecheck
+
+      - name: Linux native packages and lifecycle
+        if: runner.os == 'Linux'
+        run: |
+          make release-linux-test
+          dpkg-deb -x target/dist/release/*server*.deb target/installed-server
+          dpkg-deb -x target/dist/release/*desktop*.deb target/installed-desktop
+          python tests/release/tunnels.py target/installed-server/usr/bin --cycles 20
+          python tests/release/tunnels.py target/installed-desktop/usr/bin
+      - name: Packaged AppImage tray and OpenSSH integration
+        if: runner.os == 'Linux'
+        run: |
+          docker build -t tunnelx-test-sshd tests/openssh
+          mkdir target/installed-image
+          (cd target/installed-image && ../dist/release/*.AppImage --appimage-extract >/dev/null)
+          image=$PWD/target/installed-image/squashfs-root
+          ln -s "$image/usr/bin" target/installed-image/debug
+          PATH="/usr/bin:$PATH" CARGO_TARGET_DIR="$PWD/target/installed-image" TUNNELX_GUI_TEST="$image/AppRun" \
+            xvfb-run -a -s "-screen 0 1320x880x24" /usr/bin/python3 tests/openssh/run.py
+      - name: Boot the actual service in a disposable VM
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          TX_NATIVE_PACKAGES=target/dist/release TX_NATIVE_UPGRADE=target/release-upgrade tests/systemd/run.sh
+
+      - name: Import current-user Windows code signing identity
+        if: runner.os == 'Windows' && github.event_name == 'push'
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          THUMBPRINT: ${{ vars.WINDOWS_CERT_THUMBPRINT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Path = Join-Path $env:RUNNER_TEMP 'tunnelx-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($Path, [Convert]::FromBase64String($env:PFX))
+            $Password = ConvertTo-SecureString -String $env:PFX_PASSWORD -AsPlainText -Force
+            $Cert = Import-PfxCertificate -FilePath $Path -CertStoreLocation Cert:\CurrentUser\My -Password $Password
+            if ($Cert.Thumbprint -ne $env:THUMBPRINT) { throw 'Unexpected signing certificate' }
+          } finally { Remove-Item -LiteralPath $Path -ErrorAction SilentlyContinue }
+      - name: Windows NSIS and installed application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_THUMBPRINT: ${{ vars.WINDOWS_CERT_THUMBPRINT }}
+        run: |
+          $Signed = $env:SIGN_RELEASE -eq 'true'
+          ./packaging/windows/package.ps1 -Sign:$Signed
+          $Setup = (Get-Item target/dist/release/*.exe).FullName
+          ./tests/release/windows.ps1 -Installer $Setup -Signed:$Signed
+
+      - uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
+        if: runner.os == 'macOS' && github.event_name == 'push'
+        with:
+          p12-file-base64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          p12-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      - name: macOS APP and DMG
+        if: runner.os == 'macOS'
+        env:
+          MACOS_IDENTITY: ${{ vars.MACOS_IDENTITY }}
+          NOTARY_KEY_BASE64: ${{ github.event_name == 'push' && secrets.NOTARY_KEY_BASE64 || '' }}
+          NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ vars.NOTARY_ISSUER }}
+        run: packaging/macos/package.sh
+      - run: python packaging/release/artifacts.py verify --platform "${{ matrix.platform }}" target/dist/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.platform }}
+          path: target/dist/release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  aggregate:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ github.event_name == 'push' && 'release' || 'unsigned-build' }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: assets
+          merge-multiple: true
+      - run: python3 packaging/release/artifacts.py verify assets
+      - if: github.event_name == 'workflow_dispatch'
+        run: python3 packaging/release/artifacts.py manifest assets
+      - name: Sign the verified manifest
+        if: github.event_name == 'push'
+        env:
+          RELEASE_GPG_FINGERPRINT: ${{ vars.RELEASE_GPG_FINGERPRINT }}
+          RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
+          RELEASE_GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: packaging/release/sign.sh assets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.event_name == 'push' && 'signed' || 'unsigned' }}-release
+          path: assets/*
+          compression-level: 0
+      - name: Create a draft only, retaining final approval for maintainers
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 packaging/release/artifacts.py version --tag "$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --draft \
+            --title "TunnelX $GITHUB_REF_NAME" --notes-file RELEASE-NOTES.md

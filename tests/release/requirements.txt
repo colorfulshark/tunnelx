@@ -1,0 +1,6 @@
+# Test-only SSH server on CPython 3.13, installed from wheels on the native runners.
+asyncssh==2.25.0
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12
+typing-extensions==4.16.0

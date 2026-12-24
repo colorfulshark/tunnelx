@@ -38,9 +38,10 @@ destination={host="127.0.0.1",port=19000}
 TOML
 ./install.sh
 systemctl enable --now tunnelx
+cli=/usr/local/bin/tunnelx
 check_ready() {
     for i in $(seq 1 40); do
-        if test -S /run/tunnelx/control.sock && runuser -u tunnelx -- /usr/local/bin/tunnelx --socket /run/tunnelx/control.sock status | grep Running; then
+        if test -S /run/tunnelx/control.sock && runuser -u tunnelx -- "$cli" --socket /run/tunnelx/control.sock status | grep Running; then
             python3 -c 'import sys; sys.path.insert(0, "/"); import network; network.probe(13022)' || return 1
             return 0
         fi
@@ -58,4 +59,19 @@ test -s /etc/tunnelx/login.cred
 grep -q 'servers.demo' /etc/tunnelx/config.toml
 test ! -e /usr/local/bin/tunnelxd
 test ! -e /run/tunnelx/control.sock
+if test -f server.deb; then
+    cli=/usr/bin/tunnelx
+    sha256sum /etc/tunnelx/config.toml /etc/tunnelx/login.cred >/run/original.sha256
+    dpkg -i ./server.deb
+    systemctl enable --now tunnelx
+    check_ready
+    dpkg -i ./upgrade.deb
+    systemctl restart tunnelx
+    check_ready
+    dpkg -r tunnelx-server
+    test ! -e /run/tunnelx/control.sock
+    test ! -e /usr/bin/tunnelxd
+    sha256sum -c /run/original.sha256
+    echo TUNNELX_DEB_PASS
+fi
 echo TUNNELX_SYSTEMD_PASS

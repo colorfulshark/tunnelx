@@ -2,7 +2,11 @@
 
 TunnelX 是 Rust 编写的 SSH 隧道管理器。`tunnelxd` 独占 SSH 会话和监听端口。CLI 与 Tauri 2 桌面应用共享本地 IPC，退出任一客户端都不会中断转发。产品运行时不需要系统 SSH 客户端。
 
-## Phase 2 桌面版
+## Phase 3 跨平台发行
+
+当前版本为 0.3.0。服务端和桌面端分别打包，提供 Linux x86_64、Linux ARM64、Windows x64 和 macOS 双架构的原生构建任务。参阅[安装、升级、卸载和签名指南](packaging/README.md)及[发布说明](RELEASE-NOTES.md)。手动触发 Release packages 工作流可以试构建。正式标签构建签署安装包和总清单，汇总到待审核的发布草稿。
+
+## 桌面版
 
 [桌面构建、凭据和用户登录启动指南](apps/desktop/README.md) 介绍了主机管理、四种隧道、状态日志、系统通知和托盘操作。Linux Server 构建仍然不依赖桌面或 D-Bus。桌面版本中，关闭窗口会隐藏到托盘，托盘可打开窗口、单独或批量启停隧道、退出界面。
 
@@ -16,11 +20,11 @@ target/debug/tunnelxd --desktop
 apps/desktop/src-tauri/target/debug/tunnelx-gui
 ```
 
-当前使用严格预置主机指纹和定时快照。尚未提供交互式指纹探测、推送订阅、桌面签名安装包。Linux 虚拟桌面已验证原生托盘和退出界面后继续转发，其他桌面环境的实测范围见桌面指南。
+当前使用严格预置主机指纹和定时快照。尚未提供交互式指纹探测、推送订阅。Linux 虚拟桌面已验证原生托盘和退出界面后继续转发，其他桌面环境的实测范围见桌面指南。
 
 ## Linux Server 安装
 
-在 Debian 13 x86_64 和 systemd 257 上测试。校验包后在解压目录运行安装脚本。
+以下示例使用 `make package` 生成的兼容包，在 Debian 13 x86_64 和 systemd 257 上测试。版本化发行包的文件名和解压目录为 `tunnelx-server-0.3.0-linux-<arch>` 加对应扩展名。原生 DEB/RPM 安装请参阅[发行指南](packaging/README.md)。校验包后在解压目录运行安装脚本。
 
 ```sh
 sha256sum -c tunnelx-linux-x86_64.tar.gz.sha256

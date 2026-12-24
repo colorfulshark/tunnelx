@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "tunnelx-cli"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "tunnelx-config"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "rustix",
  "serde",
@@ -2336,14 +2336,14 @@ dependencies = [
 
 [[package]]
 name = "tunnelx-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tunnelx-daemon"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "tokio",
@@ -2359,7 +2359,7 @@ dependencies = [
 
 [[package]]
 name = "tunnelx-forward"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "thiserror",
  "tokio",
@@ -2371,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "tunnelx-ipc"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "rustix",
  "serde",
@@ -2384,7 +2384,7 @@ dependencies = [
 
 [[package]]
 name = "tunnelx-secret"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "keyring",
  "rustix",
@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "tunnelx-socks5"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "tokio",
  "tunnelx-core",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "tunnelx-ssh"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "russh",
  "thiserror",

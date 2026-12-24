@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TunnelX
+Comment=Manage SSH tunnels
+Comment[zh_CN]=管理 SSH 隧道
+Exec=tunnelx-gui
+Icon=dev.tunnelx
+Categories=Network;Utility;
+Terminal=false
+StartupNotify=true

@@ -25,7 +25,7 @@ target/debug/tunnelxd --desktop
 apps/desktop/src-tauri/target/debug/tunnelx-gui
 ```
 
-开发时也可以进入 `apps/desktop` 运行 `pnpm tauri dev`。单独运行 `pnpm dev` 只有浏览器界面，无法访问 Tauri 本地接口。发行模式使用 `cargo build --release --workspace --locked --features tunnelx-daemon/desktop-keyring` 和 `pnpm tauri build --no-bundle`，输出分别位于两个 `target/release` 目录。目前未生成签名安装包。
+开发时也可以进入 `apps/desktop` 运行 `pnpm tauri dev`。单独运行 `pnpm dev` 只有浏览器界面，无法访问 Tauri 本地接口。发行模式使用 `cargo build --release --workspace --locked --features tunnelx-daemon/desktop-keyring` 和 `pnpm tauri build --no-bundle`，输出分别位于两个 `target/release` 目录。完整安装包和签名流程见[发行指南](../../packaging/README.md)。
 
 ## 配置第一条隧道
 

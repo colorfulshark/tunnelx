@@ -10,9 +10,19 @@ docker run --rm --log-driver none tunnelx-vm-test sh -c 'cat /boot/initrd.img-*'
 guest=$(docker create tunnelx-vm-test)
 trap 'docker rm "$guest" >/dev/null || true; rm -rf "$work"' EXIT
 dist=${CARGO_TARGET_DIR:-target}/dist
-(cd "$dist" && sha256sum -c tunnelx-linux-x86_64.tar.gz.sha256)
-tar -xzf "$dist/tunnelx-linux-x86_64.tar.gz" -C "$work"
-docker cp "$work/tunnelx-linux-x86_64" "$guest:/opt/tunnelx"
+if [[ -n ${TX_NATIVE_PACKAGES:-} ]]; then
+    version=$(python3 packaging/release/artifacts.py version)
+    name="tunnelx-server-$version-linux-x86_64"
+    (cd "$TX_NATIVE_PACKAGES" && sha256sum -c "$name.tar.gz.sha256" "$name.deb.sha256")
+    tar -xzf "$TX_NATIVE_PACKAGES/$name.tar.gz" -C "$work"
+    cp "$TX_NATIVE_PACKAGES/$name.deb" "$work/$name/server.deb"
+    cp "$TX_NATIVE_UPGRADE/$name.deb" "$work/$name/upgrade.deb"
+else
+    name=tunnelx-linux-x86_64
+    (cd "$dist" && sha256sum -c "$name.tar.gz.sha256")
+    tar -xzf "$dist/$name.tar.gz" -C "$work"
+fi
+docker cp "$work/$name" "$guest:/opt/tunnelx"
 docker cp tests/systemd/smoke.sh "$guest:/opt/tunnelx/"
 docker cp tests/systemd/tunnelx-test.service "$guest:/etc/systemd/system/"
 docker export "$guest" | docker run --rm -i --log-driver none --tmpfs /guest:size=512m --tmpfs /out:size=800m tunnelx-vm-test sh -ec '

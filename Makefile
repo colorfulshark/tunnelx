@@ -23,7 +23,7 @@ package:
 	mkdir -p "$(DIST)"
 	tar --transform='s|^|$(PACKAGE)/|' --mode='go-w' -czf "$(DIST)/$(PACKAGE).tar.gz" README.md \
 	    -C "$(abspath $(TARGET_DIR))/release" tunnelx tunnelxd \
-	    -C "$(CURDIR)/packaging/linux" install.sh uninstall.sh empty.toml example.toml tunnelx.service
+	    -C "$(CURDIR)/packaging/linux" install.sh uninstall.sh provision.sh empty.toml example.toml tunnelx.service
 	cd "$(DIST)" && sha256sum $(PACKAGE).tar.gz > $(PACKAGE).tar.gz.sha256
 
 .PHONY: systemd-test
@@ -45,3 +45,24 @@ desktop-build:
 desktop-integration: desktop-build
 	docker build -t tunnelx-test-sshd tests/openssh
 	TUNNELX_GUI_TEST="$(CURDIR)/apps/desktop/src-tauri/target/debug/tunnelx-gui" xvfb-run -a -s "-screen 0 1320x880x24" python3 tests/openssh/run.py
+
+.PHONY: release-check release-linux release-server release-desktop release-linux-test
+release-check:
+	python3 -m unittest discover -s tests/release
+	tests/release/signing.sh
+	python3 packaging/release/artifacts.py version
+
+release-linux:
+	python3 packaging/release/linux.py all --stage "$(TARGET_DIR)/release-stage"
+	python3 packaging/release/artifacts.py verify --platform "linux-$$(uname -m)" "$(DIST)/release"
+
+release-server:
+	python3 packaging/release/linux.py server --arch "$(or $(ARCH),$(shell uname -m))" --output "$(DIST)/server-$(or $(ARCH),$(shell uname -m))"
+
+release-desktop:
+	python3 packaging/release/linux.py desktop --output "$(DIST)/desktop-$$(uname -m)"
+
+release-linux-test: release-linux
+	tests/release/linux.sh "$(DIST)/release"
+	python3 packaging/release/linux.py all --input "$(TARGET_DIR)/release-stage" --revision 2 --output "$(TARGET_DIR)/release-upgrade"
+	tests/release/containers.sh "$(DIST)/release" "$(TARGET_DIR)/release-upgrade"
