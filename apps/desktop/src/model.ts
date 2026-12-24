@@ -85,6 +85,7 @@ export function describe(error: unknown) {
     TUNNEL_ACTIVE: '请先停止所有受影响的隧道。',
     ACCESS_DENIED: '无法访问本地接口，请检查目录权限和运行用户。',
     OFFLINE: '请确认当前用户的 tunnelxd 已启动。',
+    WINDOWS_OFFLINE: '点击“重新连接”启动后台服务。如果仍未连接，请从开始菜单打开 TunnelX Daemon。',
     BUSY: '请求过多，请稍后再试。',
     'Method not found': '后台服务版本过低，请升级 tunnelxd。',
     'Incompatible API version': '后台服务接口版本不兼容，请更新 TunnelX。',

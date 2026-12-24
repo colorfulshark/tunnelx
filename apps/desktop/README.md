@@ -80,6 +80,10 @@ launchctl bootstrap "gui/$(id -u)" "$agent"
 
 ### Windows 用户启动项
 
+NSIS 安装版已配置登录启动。安装后可直接打开 TunnelX，首次连接或手动重连时会先检查当前用户的默认管道。仅在该管道不存在时，Windows 客户端才会请求启动安装目录中的 `tunnelxd.exe --desktop`。不会在轮询、权限拒绝或指定 `TUNNELX_SOCKET` 时自动启动。开发环境仍需分别启动后台和界面。
+
+从源码单独配置登录启动时执行以下命令。
+
 ```powershell
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\TunnelX"
 Copy-Item target\release\tunnelxd.exe "$env:LOCALAPPDATA\TunnelX\tunnelxd.exe"

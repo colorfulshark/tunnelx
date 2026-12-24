@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Linux Server x86_64 / aarch64 | `tunnelx-server-*.tar.gz`、`.deb` 或 `.rpm` | 配置 `/etc/tunnelx/config.toml` 和凭据，再启用 `tunnelx.service` |
 | Linux Desktop x86_64 / aarch64 | `tunnelx-desktop-*.deb`、`.rpm` 或 `.AppImage` | 原生包使用 `systemctl --user enable --now tunnelxd.service`，AppImage 先运行 `--daemon`，再单独打开界面 |
-| Windows x64 | `tunnelx-desktop-*-windows-x86_64.exe` | 安装到当前用户目录。首次使用从开始菜单先启动 TunnelX Daemon，再打开 TunnelX |
+| Windows x64 | `tunnelx-desktop-*-windows-x86_64.exe` | 安装到当前用户目录。直接打开 TunnelX，默认管道不存在时自动启动用户后台服务 |
 | macOS Intel / Apple Silicon | 按架构选择 `.dmg` 或 `.app.zip` | 将 TunnelX.app 复制到“应用程序”，运行下方命令注册用户服务 |
 
 ```sh

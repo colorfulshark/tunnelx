@@ -60,7 +60,17 @@ chmod +x ./TunnelX.AppImage
 
 ### Windows
 
-需要 Microsoft Edge WebView2 Runtime。运行当前用户安装程序，安装位置为 `%LOCALAPPDATA%\TunnelX`。安装程序为当前用户创建开始菜单项、登录启动快捷方式和卸载项。首次使用从开始菜单启动 TunnelX Daemon，随后打开 TunnelX。升级前选择“退出界面”，终止当前用户的 tunnelxd，运行新安装程序。通过系统“已安装的应用”卸载。安装程序不会主动终止隧道进程，也不会删除 `%APPDATA%\tunnelx` 或凭据管理器中的数据。
+需要 Microsoft Edge WebView2 Runtime。运行当前用户安装程序，安装位置为 `%LOCALAPPDATA%\TunnelX`。安装程序为当前用户创建开始菜单项、登录启动快捷方式和卸载项。安装后直接打开 TunnelX 即可。首次打开或点击“重新连接”时，安装版会在默认命名管道不存在时启动同目录的后台程序。指定了 `TUNNELX_SOCKET` 时，请自行启动对应的服务。定时刷新不会重启已停止的后台程序。
+
+若仍未连接，请在开始菜单打开 TunnelX Daemon，或在 PowerShell 中运行以下命令查看启动错误。若后台程序已经运行，只需执行第二条命令检查连接。
+
+```powershell
+& "$env:LOCALAPPDATA\TunnelX\tunnelxd.exe" --desktop
+# 在另一个 PowerShell 窗口检查后台状态
+& "$env:LOCALAPPDATA\TunnelX\tunnelx.exe" --json status
+```
+
+升级前选择“退出界面”，终止当前用户的 tunnelxd，运行新安装程序。通过系统“已安装的应用”卸载。安装程序不会主动终止隧道进程，也不会删除 `%APPDATA%\tunnelx` 或凭据管理器中的数据。
 
 ### macOS
 
@@ -113,7 +123,7 @@ Windows 脚本中的 `'--'` 需要保留引号，才能让 PowerShell 将 Cargo 
 
 | 检查 | 覆盖范围 |
 | --- | --- |
-| Windows | 静默安装、三个 x64 程序、版本、登录快捷方式目标和参数、用户注册表、默认命名管道、运行时阻止覆盖、同版重装、卸载及配置保留 |
+| Windows | 静默安装、仅启动 GUI 的首次连接、三个 x64 程序、版本、登录快捷方式目标和参数、用户注册表、默认命名管道、运行时阻止覆盖、同版重装、卸载及配置保留 |
 | macOS | DMG 校验与挂载、复制 APP、三个 Mach-O 程序架构、签名、实际注册和卸载 LaunchAgent、默认 Unix socket、用 ZIP 替换 APP 后再次启停、移除 APP 后保留配置 |
 | 两个平台 | 使用独立测试条目检查原生凭据写入、Daemon 读取接口、删除和缺失错误。启动已安装的 GUI 进程并在强制退出后验证四种 SSH 隧道 |
 

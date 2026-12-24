@@ -6,6 +6,7 @@ test.beforeEach(async ({ page }) => {
     let revision = 1
     const options = new URLSearchParams(location.search)
     const running = new Set<string>()
+    let attempts = 0
     Object.assign(window, {
       __TAURI_INTERNALS__: {
         transformCallback: () => 1,
@@ -17,6 +18,7 @@ test.beforeEach(async ({ page }) => {
         ) => {
           if (method !== 'dispatch') return 1
           if (options.has('offline')) throw 'OFFLINE'
+          if (options.has('windows') && attempts++ === 0) throw 'WINDOWS_OFFLINE'
           const { action, value } = command
           if (action === 'replace' && typeof value !== 'string') {
             if (options.has('conflict') || String(revision) !== value.revision) throw 'CONFIG_CONFLICT'
@@ -127,4 +129,12 @@ test('small window, settings and log filtering survive reload', async ({ page })
   await page.getByRole('button', { name: '偏好设置' }).click()
   await expect(page.getByLabel('系统通知')).toBeChecked()
   expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(780)
+})
+
+test('Windows first-launch recovery connects to the desktop service', async ({ page }) => {
+  await page.goto('/?windows')
+  await expect(page.getByText(/开始菜单.*TunnelX Daemon/)).toBeVisible()
+  await expect(page.getByText(/tunnelxd --desktop/)).toHaveCount(0)
+  await page.getByRole('button', { name: '重新连接' }).click()
+  await expect(page.getByRole('button', { name: '添加主机' })).toBeEnabled()
 })

@@ -55,6 +55,38 @@ function Test-Installation {
         }
     }
 }
+function Test-FirstLaunch {
+    # Reproduce a clean install followed by opening only TunnelX, without logging out.
+    if ((Test-Path $Config) -or (Get-Process tunnelxd -ErrorAction SilentlyContinue)) {
+        throw 'First launch must begin without an existing daemon or configuration'
+    }
+    $Gui = Start-Process -FilePath "$Root\tunnelx-gui.exe" -PassThru
+    try {
+        for ($Attempt = 0; $Attempt -lt 80; $Attempt++) {
+            if ($Gui.HasExited) { throw 'GUI exited during first launch' }
+            $Status = & "$Root\tunnelx.exe" --json status 2>$null
+            if (!$LASTEXITCODE) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($LASTEXITCODE -or !(Test-Path $Config) -or ($Status | ConvertFrom-Json).tunnels.Count -ne 0) {
+            throw 'Opening TunnelX did not start a usable desktop daemon'
+        }
+        $Daemons = @(Get-Process tunnelxd)
+        if ($Daemons.Count -ne 1 -or $Daemons[0].Path -ne "$Root\tunnelxd.exe") {
+            throw 'Expected exactly one installed user daemon'
+        }
+        $Gui.Kill()
+        $Gui.WaitForExit()
+        & "$Root\tunnelx.exe" --json status
+        if ($LASTEXITCODE -or $Daemons[0].HasExited) { throw 'First-launch daemon died with GUI' }
+        Write-Host 'PASS fresh install, GUI-only startup and independent daemon lifetime'
+    } finally {
+        if (!$Gui.HasExited) { $Gui.Kill(); $Gui.WaitForExit() }
+        Get-Process tunnelxd -ErrorAction SilentlyContinue |
+            Where-Object Path -eq "$Root\tunnelxd.exe" |
+            ForEach-Object { $_.Kill(); $_.WaitForExit() }
+    }
+}
 function Test-Startup([switch]$CheckLock) {
     $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Startup)
     $Daemon = Start-Process -FilePath $Link.TargetPath -ArgumentList $Link.Arguments -PassThru
@@ -80,6 +112,7 @@ function Test-Startup([switch]$CheckLock) {
 Assert-Signature $Installer
 Invoke-Setup $Installer
 Test-Installation
+Test-FirstLaunch
 Test-Startup -CheckLock
 Add-Content $Config '# keep on upgrade' -Encoding ascii
 $Hash = (Get-FileHash $Config).Hash

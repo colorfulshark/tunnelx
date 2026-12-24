@@ -48,7 +48,8 @@ const notify = ref(localStorage.getItem('notifications') === 'true')
 const errorsOnly = ref(localStorage.getItem('errorsOnly') === 'true')
 const page = ref<Page>(landing.value)
 const snapshot = ref<Snapshot>()
-const offline = ref('')
+const offlineCode = ref('')
+const offline = computed(() => describe(offlineCode.value))
 const failure = ref('')
 const busy = ref(false)
 const query = ref('')
@@ -125,12 +126,12 @@ async function notifications() {
   }
 }
 function disconnect(reason: string) {
-  offline.value = describe(reason)
+  offlineCode.value = reason
   snapshot.value = undefined
 }
 function update(view: Snapshot) {
   snapshot.value = view
-  offline.value = ''
+  offlineCode.value = ''
 }
 async function run(action: string, value?: unknown) {
   if (busy.value) return false
@@ -276,7 +277,7 @@ function closeEditor() {
       <Unplug :size="42" />
       <h2>{{ offline ? '未连接到后台服务' : '正在连接后台服务' }}</h2>
       <p>{{ offline }}</p>
-      <p v-if="offline">首次使用请先运行 <code>tunnelxd --desktop</code></p>
+      <p v-if="offlineCode === 'OFFLINE'">首次使用请先运行 <code>tunnelxd --desktop</code></p>
       <button v-if="offline" :disabled="busy" @click="run('desktop')"><RotateCw />重新连接</button>
     </section>
     <section v-else-if="page === 'logs'" class="panel list">

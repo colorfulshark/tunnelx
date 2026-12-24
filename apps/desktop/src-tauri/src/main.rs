@@ -16,6 +16,9 @@ use tokio::sync::{mpsc, oneshot};
 use tunnelx_core::State;
 use tunnelx_ipc::{self as ipc, Command, Snapshot};
 
+#[cfg(windows)]
+mod windows;
+
 type ResultView = Result<Snapshot, String>;
 struct Request {
     command: Command,
@@ -167,8 +170,15 @@ impl TrayState {
     }
 }
 
-async fn request(socket: &std::path::Path, command: Command) -> ResultView {
-    tokio::time::timeout(Duration::from_secs(5), ipc::call(socket, command))
+async fn request(socket: &std::path::Path, command: Command, _interactive: bool) -> ResultView {
+    let exchange = async {
+        #[cfg(windows)]
+        if command == Command::Desktop && std::env::var_os("TUNNELX_SOCKET").is_none() {
+            return windows::desktop(socket, _interactive).await;
+        }
+        ipc::call(socket, command).await
+    };
+    tokio::time::timeout(Duration::from_secs(5), exchange)
         .await
         .map_err(|_| "OFFLINE")?
         .map_err(|err| match err.kind() {
@@ -182,6 +192,8 @@ async fn request(socket: &std::path::Path, command: Command) -> ResultView {
 async fn drive(app: AppHandle, mut queue: mpsc::Receiver<Request>, socket: PathBuf) {
     let mut old = TrayState::default();
     let mut tick = tokio::time::interval(Duration::from_secs(2));
+    // The mounted window requests an immediate snapshot. Avoid racing it with a poll.
+    tick.reset();
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let pending = tokio::select! {
@@ -191,9 +203,9 @@ async fn drive(app: AppHandle, mut queue: mpsc::Receiver<Request>, socket: PathB
                 None => return,
             },
         };
-        let mut result = request(&socket, pending.command).await;
+        let mut result = request(&socket, pending.command, pending.response.is_some()).await;
         if matches!(&result, Ok(s) if s.desktop.is_none()) {
-            result = request(&socket, Command::Desktop).await;
+            result = request(&socket, Command::Desktop, false).await;
         }
         let next = match &result {
             Ok(snapshot) => {
@@ -203,7 +215,11 @@ async fn drive(app: AppHandle, mut queue: mpsc::Receiver<Request>, socket: PathB
             Err(reason)
                 if matches!(
                     reason.as_str(),
-                    "OFFLINE" | "ACCESS_DENIED" | "Method not found" | "Incompatible API version"
+                    "OFFLINE"
+                        | "WINDOWS_OFFLINE"
+                        | "ACCESS_DENIED"
+                        | "Method not found"
+                        | "Incompatible API version"
                 ) =>
             {
                 let _ = app.emit("desktop-offline", reason);

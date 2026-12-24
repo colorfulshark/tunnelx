@@ -19,7 +19,7 @@ VIAddVersionKey "LegalCopyright" "TunnelX"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "TunnelX requires Microsoft Edge WebView2. Start TunnelX Daemon from the Start menu before opening TunnelX. The daemon starts automatically at your next sign-in."
+!define MUI_FINISHPAGE_TEXT "TunnelX requires Microsoft Edge WebView2. Open TunnelX from the Start menu. TunnelX starts its background daemon when needed and at your next sign-in."
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
