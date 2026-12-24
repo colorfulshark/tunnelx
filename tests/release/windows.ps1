@@ -87,6 +87,25 @@ function Test-FirstLaunch {
             ForEach-Object { $_.Kill(); $_.WaitForExit() }
     }
 }
+function Test-ManualStop([Diagnostics.Process]$Daemon) {
+    # A manually stopped daemon must stay stopped across multiple two-second polls.
+    $Gui = Start-Process -FilePath "$Root\tunnelx-gui.exe" -PassThru
+    try {
+        Start-Sleep -Seconds 5
+        if ($Gui.HasExited -or $Daemon.HasExited -or @(Get-Process tunnelxd).Count -ne 1) {
+            throw 'Opening the GUI should reuse the running daemon'
+        }
+        $Daemon.Kill()
+        $Daemon.WaitForExit()
+        Start-Sleep -Seconds 5
+        if ($Gui.HasExited -or (Get-Process tunnelxd -ErrorAction SilentlyContinue)) {
+            throw 'The GUI must stay open without restarting a manually stopped daemon'
+        }
+        Write-Host 'PASS reuse of existing daemon and no restart during background polling'
+    } finally {
+        if (!$Gui.HasExited) { $Gui.Kill(); $Gui.WaitForExit() }
+    }
+}
 function Test-Startup([switch]$CheckLock) {
     $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Startup)
     $Daemon = Start-Process -FilePath $Link.TargetPath -ArgumentList $Link.Arguments -PassThru
@@ -104,6 +123,8 @@ function Test-Startup([switch]$CheckLock) {
             Invoke-Setup $Installer 2
             & "$Root\tunnelx.exe" --json status
             if ($LASTEXITCODE) { throw 'Blocked update disrupted the daemon' }
+        } else {
+            Test-ManualStop $Daemon
         }
     } finally {
         if (!$Daemon.HasExited) { $Daemon.Kill(); $Daemon.WaitForExit() }
