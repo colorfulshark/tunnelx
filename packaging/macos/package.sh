@@ -8,6 +8,11 @@ case "$(uname -m)" in
     *) exit 1 ;;
 esac
 rustc -vV | grep -Fx "host: $arch-apple-darwin"
+case "${1:-}" in
+    '') packaging/macos/build.sh ;;
+    --skip-build) ;;
+    *) echo 'Usage: package.sh [--skip-build]' >&2; exit 2 ;;
+esac
 version=$(python3 packaging/release/artifacts.py version)
 dist="$PWD/target/dist/release"
 base="$dist/tunnelx-desktop-$version-macos-$arch"
@@ -16,16 +21,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/image"
 app="$work/image/TunnelX.app"
-cargo build --release --locked --workspace --features tunnelx-daemon/desktop-keyring
-(
-    cd apps/desktop
-    pnpm install --frozen-lockfile
-    pnpm tauri build --ci --no-sign --bundles app --config '{"bundle":{"active":true}}' -- --locked
-)
 ditto apps/desktop/src-tauri/target/release/bundle/macos/TunnelX.app "$app"
 install -m755 target/release/tunnelx target/release/tunnelxd "$app/Contents/MacOS/"
+mkdir -p "$app/Contents/Resources"
 install -m755 packaging/macos/manage-daemon.sh "$app/Contents/Resources/"
 install -m644 packaging/desktop/dev.tunnelx.daemon.plist apps/desktop/public/OFL.txt "$app/Contents/Resources/"
+gui=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+python3 tests/release/native.py "macos-$arch" "$app/Contents/MacOS/$gui" "$app/Contents/MacOS/tunnelx" "$app/Contents/MacOS/tunnelxd"
 identity=-
 flags=(--timestamp=none)
 if [[ ${SIGN_RELEASE:-false} == true ]]; then
@@ -58,6 +60,7 @@ hdiutil create -ov -volname TunnelX -srcfolder "$work/image" -format UDZO "$base
 if [[ $identity != - ]]; then
     codesign --force --timestamp --sign "$identity" "$base.dmg"
     notarize "$base.dmg" "$base.dmg"
+    rm -f "$work/notary.p8"
 fi
 python3 packaging/release/artifacts.py checksums --platform "macos-$arch" "$dist"
 tests/release/macos.sh "$base"

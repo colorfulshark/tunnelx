@@ -42,7 +42,7 @@ async def probe(port, socks, target):
         await writer.wait_closed()
 
 
-async def test(binaries, tmp, cycles):
+async def test(binaries, tmp, cycles, gui):
     suffix = ".exe" if os.name == "nt" else ""
     key = asyncssh.generate_private_key("ssh-ed25519")
     client = asyncssh.generate_private_key("ssh-ed25519")
@@ -133,9 +133,25 @@ listen={{port={ports[mode]}}}
                     assert "Failed" not in states.values(), states
                 else:
                     raise AssertionError("Timed out waiting for all four tunnels")
+                if gui and cycle == 0:
+                    # A GUI crash must leave all four live listeners with the same daemon.
+                    process = await asyncio.create_subprocess_exec(
+                        gui, env=dict(os.environ, TUNNELX_SOCKET=endpoint))
+                    try:
+                        await asyncio.sleep(5)
+                        if process.returncode is not None:
+                            raise RuntimeError(f"GUI exited during startup ({process.returncode})")
+                    finally:
+                        if process.returncode is None:
+                            process.kill()
+                            await asyncio.wait_for(process.wait(), 10)
+                    if await cli("status") != states:
+                        raise RuntimeError("GUI exit changed daemon state")
                 await asyncio.wait_for(asyncio.gather(*(
                     probe(port, mode.endswith("socks5"), target) for mode, port in ports.items()
                 )), 20)
+                if gui and cycle == 0:
+                    print("PASS GUI process startup and forwarding after forced GUI exit")
                 assert await cli("tunnel", "stop-all") == dict.fromkeys(MODES, "Stopped")
                 await asyncio.sleep(.2)
                 if descriptors.is_dir():
@@ -154,9 +170,10 @@ listen={{port={ports[mode]}}}
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path)
+    parser.add_argument("--gui", type=Path, help="Start and terminate the installed GUI during live traffic tests")
     parser.add_argument("--cycles", type=int, default=3)
     args = parser.parse_args()
     if not 2 <= args.cycles <= 1000:
         parser.error("Use between 2 and 1000 cycles")
     with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as tmpdir:
-        asyncio.run(test(args.binaries.resolve(), Path(tmpdir), args.cycles))
+        asyncio.run(test(args.binaries.resolve(), Path(tmpdir), args.cycles, args.gui.resolve() if args.gui else None))

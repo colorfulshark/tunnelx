@@ -1,42 +1,112 @@
 #!/bin/bash
-# Install from the disk image and replace it with the independently distributed ZIP.
+# Mount the DMG and replace the installed app with its independent ZIP build.
 set -euo pipefail
 test "$(uname)" = Darwin
 base=$1
+version=$(python3 packaging/release/artifacts.py version)
+platform=${base##*-$version-}
 temp=$(mktemp -d)
 mounted=0
+managed=0
+app="$temp/TunnelX.app"
+resources="$app/Contents/Resources"
+manager="$resources/manage-daemon.sh"
+label=dev.tunnelx.daemon
+service="gui/$(id -u)/$label"
+agent="$HOME/Library/LaunchAgents/$label.plist"
+data="$HOME/Library/Application Support/tunnelx"
 cleanup() {
+    if [[ $managed == 1 ]]; then "$manager" uninstall; fi
     if [[ $mounted == 1 ]]; then hdiutil detach "$temp/volume"; fi
     rm -rf "$temp"
 }
 trap cleanup EXIT
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ! -e "$agent" && ! -L "$agent" && ! -e "$data" && ! -L "$data" ]]
+    if launchctl print "$service" >/dev/null 2>&1; then
+        echo 'Refusing to replace a running LaunchAgent' >&2
+        exit 1
+    fi
+    launchctl print "gui/$(id -u)" >/dev/null
+fi
+if [[ ${SIGN_RELEASE:-false} == true ]]; then
+    codesign --verify --strict "$base.dmg"
+    xcrun stapler validate "$base.dmg"
+fi
 hdiutil verify "$base.dmg"
 hdiutil attach -readonly -nobrowse -mountpoint "$temp/volume" "$base.dmg"
 mounted=1
-ditto "$temp/volume/TunnelX.app" "$temp/TunnelX.app"
+ditto "$temp/volume/TunnelX.app" "$app"
 hdiutil detach "$temp/volume"
 mounted=0
-app="$temp/TunnelX.app"
 check() {
     codesign --verify --strict --deep "$app"
     if [[ ${SIGN_RELEASE:-false} == true ]]; then
         xcrun stapler validate "$app"
         spctl --assess --type execute "$app"
     fi
-    "$app/Contents/MacOS/tunnelx" --version
-    "$app/Contents/MacOS/tunnelxd" --version
-    test -x "$app/Contents/Resources/manage-daemon.sh"
-    plutil -lint "$app/Contents/Resources/dev.tunnelx.daemon.plist"
+    local info="$app/Contents/Info.plist" bin="$app/Contents/MacOS" gui
+    gui=$(plutil -extract CFBundleExecutable raw "$info")
+    [[ "$gui" != */* && -x "$bin/$gui" ]]
+    [[ $(plutil -extract CFBundleIdentifier raw "$info") == dev.tunnelx.desktop ]]
+    [[ $(plutil -extract CFBundleShortVersionString raw "$info") == "$version" ]]
+    python3 tests/release/native.py "$platform" "$bin/$gui" "$bin/tunnelx" "$bin/tunnelxd"
+    [[ $("$bin/tunnelx" --version) == *" $version" ]]
+    [[ $("$bin/tunnelxd" --version) == *" $version" ]]
+    test -x "$manager"
+    plutil -lint "$resources/$label.plist"
+}
+# Never register a LaunchAgent on a developer's account.
+start_agent() {
+    local bin="$app/Contents/MacOS" n
+    managed=1
+    "$manager" install
+    [[ $(plutil -extract ProgramArguments.0 raw "$agent") == "$(cd "$bin" && pwd -P)/tunnelxd" ]]
+    [[ $(plutil -extract ProgramArguments.1 raw "$agent") == --desktop ]]
+    for n in {1..60}; do
+        if [[ -f "$data/config.toml" ]] && "$bin/tunnelx" --json status 2>/dev/null; then
+            "$bin/tunnelx" config validate "$data/config.toml"
+            echo 'PASS LaunchAgent startup and default desktop IPC'
+            return
+        fi
+        sleep 0.25
+    done
+    launchctl print "$service" | grep -E 'state =|last exit code' >&2
+    return 1
+}
+stop_agent() {
+    local n
+    "$manager" uninstall
+    [[ ! -e "$agent" ]]
+    for n in {1..40}; do
+        if ! launchctl print "$service" >/dev/null 2>&1 && ! "$app/Contents/MacOS/tunnelx" status >/dev/null 2>&1; then
+            managed=0
+            return
+        fi
+        sleep 0.25
+    done
+    return 1
 }
 check
-mkdir "$temp/data"
-echo 'version = 1' > "$temp/data/config.toml"
-printf '[servers]\n[tunnels]\n' >> "$temp/data/config.toml"
-shasum -a 256 "$temp/data/config.toml" > "$temp/check"
-"$app/Contents/MacOS/tunnelx" config validate "$temp/data/config.toml"
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    start_agent
+    stop_agent
+    echo '# keep on upgrade' >> "$data/config.toml"
+    shasum -a 256 "$data/config.toml" > "$temp/check"
+fi
 rm -rf "$app"
 ditto -x -k "$base.app.zip" "$temp"
 check
-python3 tests/release/tunnels.py "$app/Contents/MacOS"
+test_args=("$app/Contents/MacOS")
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    start_agent
+    stop_agent
+    executable=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+    test_args+=(--gui "$app/Contents/MacOS/$executable")
+fi
+python3 tests/release/tunnels.py "${test_args[@]}"
 rm -rf "$app"
-shasum -a 256 -c "$temp/check"
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    shasum -a 256 -c "$temp/check"
+    echo 'PASS DMG installation, ZIP replacement, removal and configuration preservation'
+fi

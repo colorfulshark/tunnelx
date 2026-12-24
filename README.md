@@ -4,7 +4,7 @@ TunnelX 是 Rust 编写的 SSH 隧道管理器。`tunnelxd` 独占 SSH 会话和
 
 ## Phase 3 跨平台发行
 
-当前版本为 0.3.0。服务端和桌面端分别打包，提供 Linux x86_64、Linux ARM64、Windows x64 和 macOS 双架构的原生构建任务。参阅[安装、升级、卸载和签名指南](packaging/README.md)及[发布说明](RELEASE-NOTES.md)。手动触发 Release packages 工作流可以试构建。正式标签构建签署安装包和总清单，汇总到待审核的发布草稿。
+当前版本为 0.3.0。服务端和桌面端分别打包，提供 Linux x86_64、Linux ARM64、Windows x64 和 macOS 双架构的原生构建任务。参阅[安装、升级、卸载和签名指南](packaging/README.md)及[发布说明](RELEASE-NOTES.md)。可单独运行 [Windows 和 macOS 原生安装验收](packaging/README.md#windows-和-macos-原生验收)，或手动触发 Release packages 工作流进行全平台试构建。正式标签构建签署安装包和总清单，汇总到待审核的发布草稿。
 
 ## 桌面版
 

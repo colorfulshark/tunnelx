@@ -1,5 +1,5 @@
 # Build on Windows with the x86_64 MSVC toolchain. Sign only with an explicit certificate.
-param([switch]$Sign)
+param([switch]$Sign, [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $Version = python packaging/release/artifacts.py version
@@ -7,14 +7,9 @@ if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc') { throw 'MSVC x64 r
 $Stage = (New-Item -Force -Type Directory target/windows-release).FullName
 $Dist = (New-Item -Force -Type Directory target/dist/release).FullName
 $Output = Join-Path $Dist "tunnelx-desktop-$Version-windows-x86_64.exe"
-cargo build --release --locked --workspace --features tunnelx-daemon/desktop-keyring
-Copy-Item target/release/tunnelx.exe,target/release/tunnelxd.exe $Stage
-Push-Location apps/desktop
-try {
-    pnpm install --frozen-lockfile
-    pnpm tauri build --ci --no-bundle --no-sign -- --locked
-    Copy-Item src-tauri/target/release/tunnelx-gui.exe $Stage
-} finally { Pop-Location }
+if (!$SkipBuild) { & "$PSScriptRoot/build.ps1" }
+Copy-Item target/release/tunnelx.exe,target/release/tunnelxd.exe,apps/desktop/src-tauri/target/release/tunnelx-gui.exe $Stage
+python tests/release/native.py windows-x86_64 "$Stage/tunnelx.exe" "$Stage/tunnelxd.exe" "$Stage/tunnelx-gui.exe"
 $Nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
 $Options = @("/DVERSION=$Version", "/DOUTPUT=$Output", "/DBIN=$Stage")
 if ($Sign) {

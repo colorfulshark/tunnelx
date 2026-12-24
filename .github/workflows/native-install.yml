@@ -1,0 +1,84 @@
+name: Native desktop installation
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/native-*']
+
+# Deliberately separate from tag builds. No signing environment or release token.
+permissions:
+  contents: read
+concurrency:
+  group: native-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            platform: windows-x86_64
+          - os: macos-15-intel
+            platform: macos-x86_64
+          - os: macos-15
+            platform: macos-aarch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      SIGN_RELEASE: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: rustup default stable
+      - name: Build pinned SSH test dependency for Intel macOS
+        if: matrix.platform == 'macos-x86_64'
+        run: |
+          export OPENSSL_DIR="$(brew --prefix openssl@3)"
+          python -m pip install --require-hashes --no-deps --no-binary=cryptography -r tests/release/macos-intel.txt
+      - run: 'python -m pip install --only-binary=:all: -r tests/release/requirements.txt'
+      - run: npm install --global pnpm@12.8.1
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./tests/release/windows-args.ps1
+          choco install nasm nsis -y --no-progress
+          "C:\Program Files\NASM" >> $env:GITHUB_PATH
+      - name: Test desktop credential storage on the disposable account
+        if: runner.os != 'Linux'
+        run: cargo test --release --locked -p tunnelx-secret --features desktop-keyring --test native_store -- --ignored
+      - name: Install, exercise and remove NSIS package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./packaging/windows/package.ps1
+          ./tests/release/windows.ps1 -Installer (Get-Item target/dist/release/*.exe).FullName
+      - name: Install DMG, replace from ZIP, exercise and remove application
+        if: runner.os == 'macOS'
+        run: packaging/macos/package.sh
+      - name: Verify installed build artifacts
+        shell: bash
+        run: |
+          python packaging/release/artifacts.py verify --platform "${{ matrix.platform }}" target/dist/release
+          {
+            echo "### ${{ matrix.platform }} · $GITHUB_SHA"
+            echo 'Unsigned test build. Installation and forwarding tests passed.'
+            echo '~~~'
+            rustc -vV
+            cat target/dist/release/*.sha256
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.platform }}-${{ github.sha }}
+          path: target/dist/release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

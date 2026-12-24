@@ -89,19 +89,41 @@ make release-linux-test
 
 Windows GNU 交叉构建仅用于预览。准备好 `x86_64-pc-windows-gnu` release 版的三个程序后，可在 Linux 上执行 `packaging/windows/preview.sh`。它从当前构建目录选择 x64 WebView2Loader.dll，输出未签名安装程序到 `target/dist/windows-preview`。请勿将该目录混入正式发行资产。
 
-Windows 在 PowerShell 7 中运行 `./packaging/windows/package.ps1`。macOS 运行 `packaging/macos/package.sh`。测试依赖使用独立虚拟环境安装 `python -m pip install -r tests/release/requirements.txt`。AsyncSSH 只在测试时启用本机回环服务器。产品没有 Python 或系统 SSH 客户端依赖。
+Windows 在 PowerShell 7 中运行 `./packaging/windows/package.ps1`。macOS 运行 `packaging/macos/package.sh`。测试依赖使用独立虚拟环境安装 `python -m pip install -r tests/release/requirements.txt`。Intel Mac 需要先按下节编译测试依赖。AsyncSSH 只在测试时启用本机回环服务器。产品没有 Python 或系统 SSH 客户端依赖。
 
 - `make release-check` 运行发布清单测试，使用临时 GPG 密钥做签名和篡改检测。
 - `make release-linux-test` 需要 Docker、rpm2cpio 和 cpio，在 Debian 和 Fedora 容器内验证两种原生包的安装、修订版本 1 至 2 的升级和卸载。容器测试不修改宿主机的软件包。
 - `TX_NATIVE_PACKAGES=target/dist/release TX_NATIVE_UPGRADE=target/release-upgrade tests/systemd/run.sh` 需要 x86_64 KVM，在隔离虚拟机内验证加密凭据、服务恢复、tar 安装和 DEB 升级。
 - `python tests/release/tunnels.py <二进制目录> --cycles 20` 使用并发四种隧道反复传输、关闭并恢复，Linux 额外检查文件描述符数量。
-- Windows 安装器测试仅允许在干净的 GitHub Actions 账户执行。macOS 测试通过挂载 DMG 安装，用 ZIP 替换，再验证签名和实际传输。
+- 加上 `--gui <已安装 GUI 的路径>`，会在四个监听端口就绪后启动 GUI，强制退出 GUI，再通过同一个 Daemon 检查状态和实际传输。请使用独立测试账户以免影响正在使用的 GUI。
+
+## Windows 和 macOS 原生验收
+
+使用 [Native desktop installation](../.github/workflows/native-install.yml) 单独验证 Windows x64 MSVC、macOS Intel 和 Apple Silicon。推送到 `ci/native-*` 分支会自动运行。工作流进入默认分支后也可以从 Actions 手动运行。任务只读仓库，使用临时账户，不访问签名环境。三项任务分别上传包含提交号的测试包和 SHA256，保留 14 天。macOS 使用临时本地签名，Windows 未签名。
+
+Intel Mac 上的 CPython 3.13 没有本项目锁定的 cryptography 51.0.1 预编译包。测试机需要 Rust、Xcode 命令行工具和 Homebrew OpenSSL 3。在 Python 虚拟环境中运行以下命令，第一步校验源码包的 SHA256，第二步只安装剩余依赖的预编译包。
+
+```sh
+export OPENSSL_DIR="$(brew --prefix openssl@3)"
+python -m pip install --require-hashes --no-deps --no-binary=cryptography -r tests/release/macos-intel.txt
+python -m pip install --only-binary=:all: -r tests/release/requirements.txt
+```
+
+Windows 脚本中的 `'--'` 需要保留引号，才能让 PowerShell 将 Cargo 的 `--locked` 参数传过 pnpm 脚本和 Tauri CLI。可用 `pwsh -NoProfile -File tests/release/windows-args.ps1` 检查。
+
+| 检查 | 覆盖范围 |
+| --- | --- |
+| Windows | 静默安装、三个 x64 程序、版本、登录快捷方式目标和参数、用户注册表、默认命名管道、运行时阻止覆盖、同版重装、卸载及配置保留 |
+| macOS | DMG 校验与挂载、复制 APP、三个 Mach-O 程序架构、签名、实际注册和卸载 LaunchAgent、默认 Unix socket、用 ZIP 替换 APP 后再次启停、移除 APP 后保留配置 |
+| 两个平台 | 使用独立测试条目检查原生凭据写入、Daemon 读取接口、删除和缺失错误。启动已安装的 GUI 进程并在强制退出后验证四种 SSH 隧道 |
+
+涉及登录启动项和默认配置的测试仅允许在干净的 GitHub 托管账户运行。本地 macOS 打包只测试临时应用和隔离的转发进程。手动验收需另行记录从真实旧版升级、实际注销再登录、窗口显示、托盘菜单、网络切换及休眠唤醒。每条记录应包含提交、包的 SHA256、系统版本和结果。
 
 ## 签名和发布
 
 [Release packages 工作流](../.github/workflows/release.yml) 的手动运行只生成试构建，不创建 Release。推送与源码匹配的 `v*` 标签时，所有原生任务通过后才会汇总生成签名发布草稿。维护者完成实际桌面检查后手动发布。工作流不会自动发布为 Latest，也不会覆盖已有 Release。
 
-建议对标签和 GitHub Environments 启用受保护的维护者审批。凭据只放在对应环境，绝不提交到仓库。以下变量名与工作流一致。
+创建标签前，先确认候选提交的原生测试和全平台试构建均通过，并核对待发布版本与发布说明。仓库管理员应预先配置下表的两个 GitHub Environments 和对应凭据。建议对标签和 GitHub Environments 启用受保护的维护者审批。凭据只放在对应环境，绝不提交到仓库。以下变量名与工作流一致。
 
 | 环境 | Secrets | Variables |
 | --- | --- | --- |
@@ -109,7 +131,7 @@ Windows 在 PowerShell 7 中运行 `./packaging/windows/package.ps1`。macOS 运
 | release-signing（macOS） | `MACOS_CERTIFICATE_BASE64`、`MACOS_CERTIFICATE_PASSWORD`、`NOTARY_KEY_BASE64` | `MACOS_IDENTITY`、`NOTARY_KEY_ID`、`NOTARY_ISSUER` |
 | release | `RELEASE_GPG_KEY`、`RELEASE_GPG_PASSPHRASE` | `RELEASE_GPG_FINGERPRINT` |
 
-Windows 流程使用 PFX 和 [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)，校验证书指纹，签署三个程序、卸载器和安装程序。只支持可导入的证书，硬件私钥或云签名服务需另行接入。macOS 使用 Developer ID Application P12 证书和 App Store Connect API 的 P8 密钥，按[公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)分别提交 APP、DMG 并附加公证票据。上述证书和密钥文件均使用 Base64 编码。发布清单签名使用 Base64 编码的 GPG 私钥导出和 40 位大写主密钥指纹。
+正式任务先完成 Cargo、pnpm 和 Tauri 编译，再导入平台签名证书。Windows 流程使用 PFX 和 [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)，校验证书指纹，签署三个程序、卸载器和安装程序。只支持可导入的证书，硬件私钥或云签名服务需另行接入。macOS 使用 Developer ID Application P12 证书和 App Store Connect API 的 P8 密钥，按[公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)分别提交 APP、DMG 并附加公证票据。上述证书和密钥文件均使用 Base64 编码。发布清单签名使用 Base64 编码的 GPG 私钥导出和 40 位大写主密钥指纹。
 
 维护者须通过独立可信渠道分发公钥和指纹。用户核对签名者后验证总清单和下载的文件，完整下载时可执行以下命令。
 

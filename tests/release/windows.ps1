@@ -1,31 +1,101 @@
 # Run only on a clean, disposable Windows runner.
 param([Parameter(Mandatory)][string]$Installer, [switch]$Signed)
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 $Root = Join-Path $env:LOCALAPPDATA 'TunnelX'
 $Data = Join-Path $env:APPDATA 'tunnelx'
 $Startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'TunnelX Daemon.lnk'
-if ($env:GITHUB_ACTIONS -ne 'true' -or (Test-Path $Root) -or (Test-Path $Data) -or (Test-Path $Startup)) {
+$Programs = [Environment]::GetFolderPath('Programs')
+$Links = @($Startup, "$Programs\TunnelX Daemon.lnk", "$Programs\TunnelX.lnk")
+$Registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TunnelX'
+$Config = Join-Path $Data 'config.toml'
+$Version = python packaging/release/artifacts.py version
+if ($LASTEXITCODE) { throw 'Invalid source version' }
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'Use a clean GitHub-hosted test account'
 }
-function Invoke-Setup([string]$Path) {
+foreach ($Path in $Links + @($Root, $Data, $Registry)) {
+    if (Test-Path -LiteralPath $Path) { throw "Existing installation at $Path" }
+}
+function Invoke-Setup([string]$Path, [int]$Expected = 0) {
     $Process = Start-Process -FilePath $Path -ArgumentList '/S' -Wait -PassThru
-    if ($Process.ExitCode -ne 0) { throw "Installer exited with $($Process.ExitCode)" }
+    if ($Process.ExitCode -ne $Expected) { throw "Installer exited with $($Process.ExitCode), expected $Expected" }
 }
+function Assert-Signature([string]$Path) {
+    if (!$Signed) { return }
+    $Signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($Signature.Status -ne 'Valid' -or !$Signature.TimeStamperCertificate -or
+        $Signature.SignerCertificate.Thumbprint -ne $env:WINDOWS_CERT_THUMBPRINT) {
+        throw "Invalid or unexpected Authenticode signature on $Path"
+    }
+}
+function Test-Installation {
+    $Info = Get-ItemProperty -LiteralPath $Registry
+    if ($Info.DisplayVersion -ne $Version -or $Info.InstallLocation -ne $Root -or
+        $Info.UninstallString -ne ('"' + $Root + '\Uninstall.exe"')) { throw 'Invalid install registry entry' }
+    foreach ($Exe in 'tunnelxd.exe','tunnelx.exe','tunnelx-gui.exe','Uninstall.exe') {
+        $File = Join-Path $Root $Exe
+        if (!(Test-Path -LiteralPath $File -PathType Leaf)) { throw "Missing $Exe" }
+        Assert-Signature $File
+    }
+    python tests/release/native.py windows-x86_64 "$Root\tunnelxd.exe" "$Root\tunnelx.exe" "$Root\tunnelx-gui.exe"
+    if ($LASTEXITCODE) { throw 'Wrong executable architecture' }
+    foreach ($Exe in 'tunnelxd.exe','tunnelx.exe') {
+        $Actual = & "$Root\$Exe" --version
+        if ($LASTEXITCODE -or !$Actual.EndsWith(" $Version")) { throw "Unexpected $Exe version" }
+    }
+    $Shell = New-Object -ComObject WScript.Shell
+    foreach ($Path in $Links) {
+        if (!(Test-Path -LiteralPath $Path)) { throw "Missing shortcut $Path" }
+        $Link = $Shell.CreateShortcut($Path)
+        if ($Path -eq "$Programs\TunnelX.lnk") {
+            if ($Link.TargetPath -ne "$Root\tunnelx-gui.exe" -or $Link.Arguments) { throw 'Invalid GUI link' }
+        } elseif ($Link.TargetPath -ne "$Root\tunnelxd.exe" -or $Link.Arguments -ne '--desktop') {
+            throw "Invalid daemon shortcut $Path"
+        }
+    }
+}
+function Test-Startup([switch]$CheckLock) {
+    $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Startup)
+    $Daemon = Start-Process -FilePath $Link.TargetPath -ArgumentList $Link.Arguments -PassThru
+    try {
+        for ($Attempt = 0; $Attempt -lt 40; $Attempt++) {
+            if ($Daemon.HasExited) { throw 'Desktop daemon exited during startup' }
+            $Status = & "$Root\tunnelx.exe" --json status 2>$null
+            if (!$LASTEXITCODE) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($LASTEXITCODE -or !(Test-Path $Config) -or ($Status | ConvertFrom-Json).tunnels.Count -ne 0) {
+            throw 'Desktop startup or default pipe failed'
+        }
+        if ($CheckLock) {
+            Invoke-Setup $Installer 2
+            & "$Root\tunnelx.exe" --json status
+            if ($LASTEXITCODE) { throw 'Blocked update disrupted the daemon' }
+        }
+    } finally {
+        if (!$Daemon.HasExited) { $Daemon.Kill(); $Daemon.WaitForExit() }
+    }
+}
+Assert-Signature $Installer
 Invoke-Setup $Installer
-foreach ($Exe in 'tunnelxd.exe','tunnelx.exe','tunnelx-gui.exe','Uninstall.exe') {
-    $File = Join-Path $Root $Exe
-    if (!(Test-Path $File)) { throw "Missing $Exe" }
-    if ($Signed -and (Get-AuthenticodeSignature $File).Status -ne 'Valid') { throw "Invalid signature on $Exe" }
-}
-if (!(Test-Path $Startup)) { throw 'Missing user startup shortcut' }
-New-Item -Type Directory $Data | Out-Null
-$Config = Join-Path $Data 'config.toml'
-Set-Content $Config '# keep on upgrade' -Encoding ascii
+Test-Installation
+Test-Startup -CheckLock
+Add-Content $Config '# keep on upgrade' -Encoding ascii
 $Hash = (Get-FileHash $Config).Hash
 Invoke-Setup $Installer
-python tests/release/tunnels.py $Root
+Test-Installation
+Test-Startup
+if ((Get-FileHash $Config).Hash -ne $Hash) { throw 'Configuration changed during reinstall' }
+python tests/release/tunnels.py $Root --gui "$Root\tunnelx-gui.exe"
 if ($LASTEXITCODE) { throw 'SSH smoke test failed' }
 Invoke-Setup "$Root\Uninstall.exe"
-if ((Test-Path "$Root\tunnelxd.exe") -or (Test-Path $Startup) -or (Get-FileHash $Config).Hash -ne $Hash) {
-    throw 'Removal or configuration preservation failed'
+# NSIS can finish deletion from a temporary uninstaller after the original exits.
+for ($Attempt = 0; $Attempt -lt 60 -and (Test-Path -LiteralPath $Root); $Attempt++) {
+    Start-Sleep -Milliseconds 250
 }
+foreach ($Path in $Links + @($Root, $Registry)) {
+    if (Test-Path -LiteralPath $Path) { throw "Uninstall left $Path" }
+}
+if ((Get-FileHash $Config).Hash -ne $Hash) { throw 'Uninstall changed the configuration' }
+Write-Host 'PASS NSIS, startup, named pipe, locked upgrade refusal, reinstall, uninstall and data retention'
