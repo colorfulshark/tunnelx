@@ -69,8 +69,16 @@ start_agent() {
     local bin="$app/Contents/MacOS" n
     managed=1
     "$manager" install
-    [[ $(plutil -extract ProgramArguments.0 raw "$agent") == "$(cd "$bin" && pwd -P)/tunnelxd" ]]
-    [[ $(plutil -extract ProgramArguments.1 raw "$agent") == --desktop ]]
+    # Validate the complete argument vector independently of the tool writing it.
+    python3 - "$agent" "$bin/tunnelxd" <<'PYTHON'
+from pathlib import Path
+import plistlib
+import sys
+
+arguments = plistlib.loads(Path(sys.argv[1]).read_bytes())['ProgramArguments']
+if arguments != [str(Path(sys.argv[2]).resolve()), '--desktop']:
+    raise SystemExit(f'Unexpected LaunchAgent arguments: {arguments!r}')
+PYTHON
     for n in {1..60}; do
         if [[ -f "$data/config.toml" ]] && "$bin/tunnelx" --json status 2>/dev/null; then
             "$bin/tunnelx" config validate "$data/config.toml"

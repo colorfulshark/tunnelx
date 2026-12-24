@@ -19,7 +19,12 @@ case "${1:-}" in
         tmp=$(mktemp "$agent.XXXXXX")
         trap 'rm -f "$tmp"' EXIT
         cp "$resources/$label.plist" "$tmp"
-        plutil -replace ProgramArguments.0 -string "$bin" "$tmp"
+        # Indexed -replace can leave the old program in the launchd argument list.
+        plutil -remove ProgramArguments.0 "$tmp"
+        plutil -insert ProgramArguments.0 -string "$bin" "$tmp"
+        test "$(plutil -extract ProgramArguments raw "$tmp")" = 2
+        test "$(plutil -extract ProgramArguments.0 raw "$tmp")" = "$bin"
+        test "$(plutil -extract ProgramArguments.1 raw "$tmp")" = --desktop
         plutil -lint "$tmp"
         stop
         mv -f "$tmp" "$agent"

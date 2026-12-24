@@ -71,7 +71,8 @@ mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents"
 install -m755 target/release/tunnelxd "$HOME/.local/bin/tunnelxd"
 agent="$HOME/Library/LaunchAgents/dev.tunnelx.daemon.plist"
 install -m644 packaging/desktop/dev.tunnelx.daemon.plist "$agent"
-plutil -replace ProgramArguments.0 -string "$HOME/.local/bin/tunnelxd" "$agent"
+plutil -remove ProgramArguments.0 "$agent"
+plutil -insert ProgramArguments.0 -string "$HOME/.local/bin/tunnelxd" "$agent"
 launchctl bootstrap "gui/$(id -u)" "$agent"
 ```
 
