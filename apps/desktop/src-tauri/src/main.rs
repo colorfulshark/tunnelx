@@ -22,20 +22,34 @@ mod windows;
 type ResultView = Result<Snapshot, String>;
 struct Request {
     command: Command,
+    reconnect: bool,
     response: Option<oneshot::Sender<ResultView>>,
 }
+impl Request {
+    // A delayed webview mount is just a read. Only the first native snapshot
+    // and the user's reconnect action may activate the Windows login daemon.
+    fn may_launch(&self, initial: &mut bool) -> bool {
+        self.command == Command::Desktop && (std::mem::take(initial) || self.reconnect)
+    }
+}
+
 struct Client {
     sender: mpsc::Sender<Request>,
     notifications: AtomicBool,
 }
 
 #[tauri::command]
-async fn dispatch(client: tauri::State<'_, Client>, command: Command) -> ResultView {
+async fn dispatch(
+    client: tauri::State<'_, Client>,
+    command: Command,
+    reconnect: bool,
+) -> ResultView {
     let (tx, rx) = oneshot::channel();
     client
         .sender
         .try_send(Request {
             command,
+            reconnect,
             response: Some(tx),
         })
         .map_err(|_| "BUSY")?;
@@ -86,6 +100,7 @@ fn on_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
                     .sender
                     .try_send(Request {
                         command,
+                        reconnect: false,
                         response: None,
                     })
                     .is_err()
@@ -170,11 +185,11 @@ impl TrayState {
     }
 }
 
-async fn request(socket: &std::path::Path, command: Command, _interactive: bool) -> ResultView {
+async fn request(socket: &std::path::Path, command: Command, _may_launch: bool) -> ResultView {
     let exchange = async {
         #[cfg(windows)]
         if command == Command::Desktop && std::env::var_os("TUNNELX_SOCKET").is_none() {
-            return windows::desktop(socket, _interactive).await;
+            return windows::desktop(socket, _may_launch).await;
         }
         ipc::call(socket, command).await
     };
@@ -192,18 +207,19 @@ async fn request(socket: &std::path::Path, command: Command, _interactive: bool)
 async fn drive(app: AppHandle, mut queue: mpsc::Receiver<Request>, socket: PathBuf) {
     let mut old = TrayState::default();
     let mut tick = tokio::time::interval(Duration::from_secs(2));
-    // The mounted window requests an immediate snapshot. Avoid racing it with a poll.
-    tick.reset();
+    // The first tick is immediate, even if WebView2 is still initializing.
+    let mut initial = true;
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let pending = tokio::select! {
-            _ = tick.tick() => Request { command: Command::Desktop, response: None },
+            _ = tick.tick() => Request { command: Command::Desktop, reconnect: false, response: None },
             message = queue.recv() => match message {
                 Some(request) => request,
                 None => return,
             },
         };
-        let mut result = request(&socket, pending.command, pending.response.is_some()).await;
+        let may_launch = pending.may_launch(&mut initial);
+        let mut result = request(&socket, pending.command, may_launch).await;
         if matches!(&result, Ok(s) if s.desktop.is_none()) {
             result = request(&socket, Command::Desktop, false).await;
         }
@@ -324,6 +340,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_startup_and_explicit_reconnect_are_the_only_launch_requests() {
+        let mut initial = true;
+        let mut poll = Request {
+            command: Command::Desktop,
+            reconnect: false,
+            response: None,
+        };
+        assert!(poll.may_launch(&mut initial));
+        assert!(!poll.may_launch(&mut initial));
+        poll.response = Some(oneshot::channel().0);
+        assert!(!poll.may_launch(&mut initial));
+        poll.reconnect = true;
+        assert!(poll.may_launch(&mut initial));
+        poll.command = Command::StopAll;
+        assert!(!poll.may_launch(&mut initial));
+    }
+
     #[test]
     fn exit_and_show_do_not_send_lifecycle_commands() {
         assert_eq!(action("quit"), None);

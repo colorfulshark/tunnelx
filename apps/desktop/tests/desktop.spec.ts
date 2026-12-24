@@ -6,7 +6,6 @@ test.beforeEach(async ({ page }) => {
     let revision = 1
     const options = new URLSearchParams(location.search)
     const running = new Set<string>()
-    let attempts = 0
     Object.assign(window, {
       __TAURI_INTERNALS__: {
         transformCallback: () => 1,
@@ -14,11 +13,12 @@ test.beforeEach(async ({ page }) => {
           method: string,
           {
             command,
-          }: { command: { action: string; value: string | { revision: string; document: typeof doc } } },
+            reconnect,
+          }: { reconnect?: boolean; command: { action: string; value: string | { revision: string; document: typeof doc } } },
         ) => {
           if (method !== 'dispatch') return 1
           if (options.has('offline')) throw 'OFFLINE'
-          if (options.has('windows') && attempts++ === 0) throw 'WINDOWS_OFFLINE'
+          if (options.has('windows') && !reconnect) throw 'WINDOWS_OFFLINE'
           const { action, value } = command
           if (action === 'replace' && typeof value !== 'string') {
             if (options.has('conflict') || String(revision) !== value.revision) throw 'CONFIG_CONFLICT'

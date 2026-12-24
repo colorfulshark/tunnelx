@@ -55,11 +55,10 @@ function Test-Installation {
         }
     }
 }
-function Test-FirstLaunch {
+function Test-GuiLaunch([switch]$Fresh) {
     # Reproduce a clean install followed by opening only TunnelX, without logging out.
-    if ((Test-Path $Config) -or (Get-Process tunnelxd -ErrorAction SilentlyContinue)) {
-        throw 'First launch must begin without an existing daemon or configuration'
-    }
+    if ($Fresh -and (Test-Path $Config)) { throw 'Unexpected existing configuration' }
+    if (Get-Process tunnelxd -ErrorAction SilentlyContinue) { throw 'Unexpected running daemon' }
     $Gui = Start-Process -FilePath "$Root\tunnelx-gui.exe" -PassThru
     try {
         for ($Attempt = 0; $Attempt -lt 80; $Attempt++) {
@@ -69,17 +68,20 @@ function Test-FirstLaunch {
             Start-Sleep -Milliseconds 250
         }
         if ($LASTEXITCODE -or !(Test-Path $Config) -or ($Status | ConvertFrom-Json).tunnels.Count -ne 0) {
-            throw 'Opening TunnelX did not start a usable desktop daemon'
+            $Count = @(Get-Process tunnelxd -ErrorAction SilentlyContinue).Count
+            throw "GUI-only startup failed (config present: $(Test-Path $Config), daemons: $Count, IPC exit: $LASTEXITCODE)"
         }
         $Daemons = @(Get-Process tunnelxd)
         if ($Daemons.Count -ne 1 -or $Daemons[0].Path -ne "$Root\tunnelxd.exe") {
             throw 'Expected exactly one installed user daemon'
         }
+        Start-Sleep -Seconds 3
+        if ($Gui.HasExited) { throw 'GUI exited while initializing the desktop' }
         $Gui.Kill()
         $Gui.WaitForExit()
         & "$Root\tunnelx.exe" --json status
         if ($LASTEXITCODE -or $Daemons[0].HasExited) { throw 'First-launch daemon died with GUI' }
-        Write-Host 'PASS fresh install, GUI-only startup and independent daemon lifetime'
+        Write-Host "PASS GUI-only startup and independent daemon lifetime (fresh install: $Fresh)"
     } finally {
         if (!$Gui.HasExited) { $Gui.Kill(); $Gui.WaitForExit() }
         Get-Process tunnelxd -ErrorAction SilentlyContinue |
@@ -133,13 +135,16 @@ function Test-Startup([switch]$CheckLock) {
 Assert-Signature $Installer
 Invoke-Setup $Installer
 Test-Installation
-Test-FirstLaunch
+Test-GuiLaunch -Fresh
 Test-Startup -CheckLock
 Add-Content $Config '# keep on upgrade' -Encoding ascii
 $Hash = (Get-FileHash $Config).Hash
 Invoke-Setup $Installer
 Test-Installation
 Test-Startup
+# Repeat without a login or shortcut launch, including the existing-config case.
+Test-GuiLaunch
+Test-GuiLaunch
 if ((Get-FileHash $Config).Hash -ne $Hash) { throw 'Configuration changed during reinstall' }
 python tests/release/tunnels.py $Root --gui "$Root\tunnelx-gui.exe"
 if ($LASTEXITCODE) { throw 'SSH smoke test failed' }

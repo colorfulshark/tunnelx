@@ -133,12 +133,12 @@ function update(view: Snapshot) {
   snapshot.value = view
   offlineCode.value = ''
 }
-async function run(action: string, value?: unknown) {
+async function run(action: string, value?: unknown, reconnect = false) {
   if (busy.value) return false
   busy.value = true
   failure.value = ''
   try {
-    update(await invoke<Snapshot>('dispatch', { command: { action, value } }))
+    update(await invoke<Snapshot>('dispatch', { command: { action, value }, reconnect }))
     return true
   } catch (e) {
     if (!snapshot.value || String(e) === 'OFFLINE') disconnect(typeof e === 'string' ? e : 'OFFLINE')
@@ -278,7 +278,7 @@ function closeEditor() {
       <h2>{{ offline ? '未连接到后台服务' : '正在连接后台服务' }}</h2>
       <p>{{ offline }}</p>
       <p v-if="offlineCode === 'OFFLINE'">首次使用请先运行 <code>tunnelxd --desktop</code></p>
-      <button v-if="offline" :disabled="busy" @click="run('desktop')"><RotateCw />重新连接</button>
+      <button v-if="offline" :disabled="busy" @click="run('desktop', undefined, true)"><RotateCw />重新连接</button>
     </section>
     <section v-else-if="page === 'logs'" class="panel list">
       <div class="tools">

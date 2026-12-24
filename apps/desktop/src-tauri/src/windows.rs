@@ -35,13 +35,13 @@ fn launch() -> io::Result<()> {
 
 /// Only an explicit initial connection or reconnect may launch the daemon.
 /// Keep checking the authenticated pipe within the caller's five-second deadline.
-pub(super) async fn desktop(socket: &Path, interactive: bool) -> io::Result<Snapshot> {
+pub(super) async fn desktop(socket: &Path, may_launch: bool) -> io::Result<Snapshot> {
     let mut result = ipc::call(socket, Command::Desktop).await;
     if !matches!(&result, Err(e) if e.kind() == io::ErrorKind::NotFound) {
         return result;
     }
     let offline = || io::Error::other("WINDOWS_OFFLINE");
-    if !interactive {
+    if !may_launch {
         return Err(offline());
     }
     tauri::async_runtime::spawn_blocking(launch)
