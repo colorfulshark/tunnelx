@@ -8,7 +8,14 @@ platform=${base##*-$version-}
 temp=$(mktemp -d)
 mounted=0
 managed=0
-app="$temp/TunnelX.app"
+install_dir=$temp
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+    # Register the installed copy under the user's Applications directory, not TMPDIR.
+    mkdir -p "$HOME/Applications"
+    install_dir=$(mktemp -d "$HOME/Applications/TunnelX-test.XXXXXX")
+fi
+app="$install_dir/TunnelX.app"
 resources="$app/Contents/Resources"
 manager="$resources/manage-daemon.sh"
 label=dev.tunnelx.daemon
@@ -18,11 +25,12 @@ data="$HOME/Library/Application Support/tunnelx"
 cleanup() {
     if [[ $managed == 1 ]]; then "$manager" uninstall; fi
     if [[ $mounted == 1 ]]; then hdiutil detach "$temp/volume"; fi
+    if [[ "$install_dir" != "$temp" ]]; then rm -rf "$install_dir"; fi
     rm -rf "$temp"
 }
 trap cleanup EXIT
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-    [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ! -e "$agent" && ! -L "$agent" && ! -e "$data" && ! -L "$data" ]]
+    [[ ! -e "$agent" && ! -L "$agent" && ! -e "$data" && ! -L "$data" ]]
     if launchctl print "$service" >/dev/null 2>&1; then
         echo 'Refusing to replace a running LaunchAgent' >&2
         exit 1
@@ -71,7 +79,15 @@ start_agent() {
         fi
         sleep 0.25
     done
-    launchctl print "$service" | grep -E 'state =|last exit code' >&2
+    # On failure replay the installed plist with stderr captured in our private
+    # test directory. Never dump the launchd environment or accept a retry as a pass.
+    launchctl print "$service" | grep -E 'state =|program =|last exit code|runs =|pid =' >&2 || true
+    cp "$agent" "$temp/debug.plist"
+    "$manager" uninstall
+    plutil -insert StandardErrorPath -string "$temp/daemon.log" "$temp/debug.plist"
+    launchctl bootstrap "gui/$(id -u)" "$temp/debug.plist"
+    sleep 3
+    if [[ -s "$temp/daemon.log" ]]; then head -n 12 "$temp/daemon.log" >&2; fi
     return 1
 }
 stop_agent() {
@@ -95,7 +111,7 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     shasum -a 256 "$data/config.toml" > "$temp/check"
 fi
 rm -rf "$app"
-ditto -x -k "$base.app.zip" "$temp"
+ditto -x -k "$base.app.zip" "$install_dir"
 check
 test_args=("$app/Contents/MacOS")
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
